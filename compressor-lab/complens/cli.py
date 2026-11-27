@@ -14,6 +14,7 @@ from .analysis import analyze_capture, save_analysis, model_from_analysis
 from .audio import read_wav, write_wav
 from .export import write_hise_export
 from .model import CompressorParams, UniversalCompressor, load_params, save_params
+from .node_format import write_node_json
 from .profiles import profile_names
 from .report import write_report
 from .signals import ProbeConfig, write_probe
@@ -90,6 +91,11 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         print("wrote HISE export:")
         for key, path in paths.items():
             print(f"  {key}: {path}")
+        if args.node:
+            node_path = write_node_json(model_from_analysis(result),
+                                        out / "hise" / f"{args.name}.node.json",
+                                        profile=args.profile)
+            print(f"  node: {node_path}")
     return 0
 
 
@@ -122,6 +128,10 @@ def cmd_export(args: argparse.Namespace) -> int:
                               parametric=args.parametric, profile=args.profile)
     for key, path in paths.items():
         print(f"wrote {key}: {path}")
+    if args.node:
+        node_path = write_node_json(p, Path(args.out) / f"{args.name}.node.json",
+                                    profile=args.profile)
+        print(f"wrote node: {node_path}")
     return 0
 
 
@@ -182,6 +192,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="export a fully parametric gain computer instead of the measured curve")
     a.add_argument("--profile", default="clone", choices=profile_names(),
                    help="control surface: clone, la2a, fairchild, fet or vca")
+    a.add_argument("--node", action="store_true",
+                   help="with --export: also write the runtime-node <name>.node.json")
     a.add_argument("--name", default="universal_compressor")
     a.set_defaults(func=cmd_analyze)
 
@@ -200,6 +212,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use threshold/ratio/knee formula instead of the measured curve")
     e.add_argument("--profile", default="clone", choices=profile_names(),
                    help="control surface: clone, la2a, fairchild, fet or vca")
+    e.add_argument("--node", action="store_true",
+                   help="also write <name>.node.json for the runtime CompLensComp node")
     e.set_defaults(func=cmd_export)
 
     rep = sub.add_parser("report", help="write an HTML report from analysis.json")

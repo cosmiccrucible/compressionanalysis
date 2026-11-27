@@ -14,6 +14,8 @@ compressor-lab/     CompLens Python package, tests, validation scripts, docs
 validation_runs/    text outputs of the VST3 validation set (reports, models, exports)
 hise_test_project/  minimal HISE project used to compile and benchmark the SNEX node
 validationvsts/     third-party VST3s for validation (on disk only, gitignored)
+hise/               runtime CompLensComp scriptnode node, core, loader script (hise/README.md)
+docs/               design notes (hise-node-design.md)
 ```
 
 The validation scripts resolve `validation_runs/` and `validationvsts/` as
