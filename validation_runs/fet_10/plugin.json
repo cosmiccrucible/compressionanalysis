@@ -1,0 +1,13 @@
+{
+  "plugin": "FetSnap",
+  "binary": "D:\\Coding\\compressionanalysis\\validationvsts\\FetSnap.vst3\\Contents\\x86_64-win\\FetSnap.vst3",
+  "parameters": {
+    "snap_db": 10,
+    "output_db": -12,
+    "tone": 50,
+    "mix": 100,
+    "oversampling": "Oversampling Off",
+    "bypass": false
+  },
+  "latency_samples": null
+}

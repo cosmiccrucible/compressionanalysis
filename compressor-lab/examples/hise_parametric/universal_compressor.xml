@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Network ID="universal_compressor" AllowCompilation="1" Version="0.0.0">
+  <Node FactoryPath="container.chain" ID="universal_compressor" Bypassed="0" Name="universal_compressor" ShowParameters="1">
+    <Nodes>
+      <Node ID="universal_compressor_node" FactoryPath="core.snex_node" Bypassed="0" Name="universal_compressor">
+        <Properties>
+          <Property ID="ClassId" Value="universal_compressor"/>
+        </Properties>
+        <ComplexData>
+          <Tables/>
+          <SliderPacks/>
+          <AudioFiles/>
+          <Filters/>
+          <DisplayBuffers/>
+        </ComplexData>
+        <Parameters>
+          <Parameter ID="Threshold" MinValue="-60" MaxValue="0" Value="-23.9897" DefaultValue="-23.9897" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Ratio" MinValue="1" MaxValue="40" Value="4" DefaultValue="4" StepSize="0.01" Automated="1"/>
+          <Parameter ID="Knee" MinValue="0" MaxValue="36" Value="6" DefaultValue="6" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Attack" MinValue="0.01" MaxValue="500" Value="4.8262" DefaultValue="4.8262" StepSize="0.01" Automated="1"/>
+          <Parameter ID="Release" MinValue="1" MaxValue="10000" Value="112.475" DefaultValue="112.475" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Makeup" MinValue="-36" MaxValue="36" Value="0" DefaultValue="0" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Mix" MinValue="0" MaxValue="1" Value="1" DefaultValue="1" StepSize="0.001" Automated="1"/>
+          <Parameter ID="Detector" MinValue="0" MaxValue="1" Value="0" DefaultValue="0" StepSize="1" Automated="1"/>
+          <Parameter ID="Topology" MinValue="0" MaxValue="1" Value="0" DefaultValue="0" StepSize="1" Automated="1"/>
+          <Parameter ID="SC HPF" MinValue="20" MaxValue="2000" Value="20" DefaultValue="20" StepSize="1" Automated="1"/>
+          <Parameter ID="SC LPF" MinValue="200" MaxValue="20000" Value="20000" DefaultValue="20000" StepSize="1" Automated="1"/>
+          <Parameter ID="Stereo Link" MinValue="0" MaxValue="2" Value="0" DefaultValue="0" StepSize="1" Automated="1"/>
+          <Parameter ID="Output Drive" MinValue="0" MaxValue="12" Value="0" DefaultValue="0" StepSize="0.01" Automated="1"/>
+        </Parameters>
+      </Node>
+    </Nodes>
+    <Parameters/>
+  </Node>
+</Network>

@@ -1,0 +1,102 @@
+{
+  "available": true,
+  "output_correlation": 0.98491,
+  "output_rmse": 0.013035,
+  "gr_rmse_db": 0.6767,
+  "gr_max_error_db": 3.7749,
+  "seconds": 213.465,
+  "full_probe": true,
+  "segments": {
+    "attack": {
+      "n": 6,
+      "gr_rmse_db": 2.2363,
+      "corr": 0.9893,
+      "tests": [
+        {
+          "duration_ms": 5,
+          "rmse_db": 1.5115,
+          "corr": 0.9854,
+          "measured_attack_ms": 2.146,
+          "model_attack_ms": 2.396
+        },
+        {
+          "duration_ms": 20,
+          "rmse_db": 2.1805,
+          "corr": 0.9952,
+          "measured_attack_ms": 6.375,
+          "model_attack_ms": 6.625
+        },
+        {
+          "duration_ms": 50,
+          "rmse_db": 2.3449,
+          "corr": 0.9912,
+          "measured_attack_ms": 7.646,
+          "model_attack_ms": 6.729
+        },
+        {
+          "duration_ms": 100,
+          "rmse_db": 2.4231,
+          "corr": 0.9874,
+          "measured_attack_ms": 7.896,
+          "model_attack_ms": 6.75
+        },
+        {
+          "duration_ms": 250,
+          "rmse_db": 2.4712,
+          "corr": 0.9876,
+          "measured_attack_ms": 7.896,
+          "model_attack_ms": 6.75
+        },
+        {
+          "duration_ms": 500,
+          "rmse_db": 2.4868,
+          "corr": 0.9891,
+          "measured_attack_ms": 7.896,
+          "model_attack_ms": 6.75
+        }
+      ]
+    },
+    "release": {
+      "n": 4,
+      "gr_rmse_db": 0.8353,
+      "shape_rmse_db": 1.8344,
+      "corr": 0.9621,
+      "tests": [
+        {
+          "burst_ms": 50,
+          "rmse_db": 0.8256,
+          "shape_rmse_db": 1.8367,
+          "corr": 0.9633,
+          "measured_tau_ms": 939.572
+        },
+        {
+          "burst_ms": 200,
+          "rmse_db": 0.8367,
+          "shape_rmse_db": 1.8496,
+          "corr": 0.9628,
+          "measured_tau_ms": 939.572
+        },
+        {
+          "burst_ms": 1000,
+          "rmse_db": 0.8387,
+          "shape_rmse_db": 1.831,
+          "corr": 0.9616,
+          "measured_tau_ms": 939.572
+        },
+        {
+          "burst_ms": 2000,
+          "rmse_db": 0.84,
+          "shape_rmse_db": 1.8202,
+          "corr": 0.9608,
+          "measured_tau_ms": 939.572
+        }
+      ]
+    },
+    "program": {
+      "rmse_db": 3.6595,
+      "corr": 0.2128,
+      "seconds": 3.0
+    }
+  },
+  "quality": "excellent"
+}

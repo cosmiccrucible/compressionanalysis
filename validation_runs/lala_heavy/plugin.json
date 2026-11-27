@@ -1,0 +1,14 @@
+{
+  "plugin": "LALA",
+  "binary": "D:\\Coding\\compressionanalysis\\validationvsts\\LALA.vst3\\Contents\\x86_64-win\\LALA.vst3",
+  "parameters": {
+    "peak_reduction": 60,
+    "gain": 10,
+    "mg_db": 6,
+    "hf": 100,
+    "mode": 1,
+    "oversampling": "Oversampling Off",
+    "bypass": false
+  },
+  "latency_samples": null
+}

@@ -1,0 +1,740 @@
+"""Universal compressor model.
+
+This is the reference implementation used for fitting and validation. The C++
+and SNEX exporters emit the same algorithm with the fitted constants baked in
+or exposed as parameters.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+
+from .audio import EPS, db_to_lin
+
+
+# ---------------------------------------------------------------------------
+# biquad
+# ---------------------------------------------------------------------------
+
+@dataclass
+class BiquadSpec:
+    kind: str = "highpass"       # highpass, lowpass, peaking, lowshelf, highshelf, tilt
+    freq_hz: float = 20.0
+    q: float = 0.707
+    gain_db: float = 0.0
+
+    def coefficients(self, sample_rate: int) -> tuple[float, float, float, float, float]:
+        f = float(np.clip(self.freq_hz, 1.0, sample_rate * 0.49))
+        q = max(0.05, float(self.q))
+        w0 = 2.0 * math.pi * f / sample_rate
+        cw = math.cos(w0)
+        sw = math.sin(w0)
+        alpha = sw / (2.0 * q)
+        A = 10.0 ** (self.gain_db / 40.0)
+        kind = self.kind.lower()
+        if kind == "lowpass":
+            b0 = (1.0 - cw) * 0.5
+            b1 = 1.0 - cw
+            b2 = b0
+            a0 = 1.0 + alpha
+            a1 = -2.0 * cw
+            a2 = 1.0 - alpha
+        elif kind == "highpass":
+            b0 = (1.0 + cw) * 0.5
+            b1 = -(1.0 + cw)
+            b2 = b0
+            a0 = 1.0 + alpha
+            a1 = -2.0 * cw
+            a2 = 1.0 - alpha
+        elif kind == "peaking":
+            b0 = 1.0 + alpha * A
+            b1 = -2.0 * cw
+            b2 = 1.0 - alpha * A
+            a0 = 1.0 + alpha / A
+            a1 = -2.0 * cw
+            a2 = 1.0 - alpha / A
+        elif kind == "lowshelf":
+            sq = 2.0 * math.sqrt(A) * alpha
+            b0 = A * ((A + 1.0) - (A - 1.0) * cw + sq)
+            b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cw)
+            b2 = A * ((A + 1.0) - (A - 1.0) * cw - sq)
+            a0 = (A + 1.0) + (A - 1.0) * cw + sq
+            a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cw)
+            a2 = (A + 1.0) + (A - 1.0) * cw - sq
+        elif kind == "highshelf":
+            sq = 2.0 * math.sqrt(A) * alpha
+            b0 = A * ((A + 1.0) + (A - 1.0) * cw + sq)
+            b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cw)
+            b2 = A * ((A + 1.0) + (A - 1.0) * cw - sq)
+            a0 = (A + 1.0) - (A - 1.0) * cw + sq
+            a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cw)
+            a2 = (A + 1.0) - (A - 1.0) * cw - sq
+        else:
+            raise ValueError(f"unknown biquad kind: {self.kind}")
+        return b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0
+
+
+class Biquad:
+    __slots__ = ("b0", "b1", "b2", "a1", "a2", "z1", "z2")
+
+    def __init__(self, spec: BiquadSpec, sample_rate: int):
+        self.b0, self.b1, self.b2, self.a1, self.a2 = spec.coefficients(sample_rate)
+        self.z1 = 0.0
+        self.z2 = 0.0
+
+    def reset(self) -> None:
+        self.z1 = 0.0
+        self.z2 = 0.0
+
+    def process(self, x: float) -> float:
+        # Transposed direct form II.
+        y = self.b0 * x + self.z1
+        self.z1 = self.b1 * x - self.a1 * y + self.z2
+        self.z2 = self.b2 * x - self.a2 * y
+        return y
+
+
+# ---------------------------------------------------------------------------
+# parameters
+# ---------------------------------------------------------------------------
+
+@dataclass
+class CompressorParams:
+    name: str = "universal"
+    topology: str = "feedforward"          # feedforward | feedback
+    detector: str = "peak"                 # peak | rms
+    rms_window_ms: float = 10.0
+    detector_release_ms: float = 5.0        # peak-hold smoothing (peak mode only)
+    attack_ms: float = 10.0
+    release_ms: float = 100.0
+    release_mode: str = "single"           # single | program | dual | auto
+    release_taus_ms: list[list[float]] = field(default_factory=list)  # [[gr_db, tau_ms], ...]
+    release_fast_ms: float = 0.0
+    release_slow_ms: float = 0.0
+    release_fast_fraction: float = 0.5
+    release_memory_ms: float = 0.0         # auto mode: slow follower of GR
+    release_auto_depth: float = 0.0        # auto mode: maximum slow-release weight
+    release_auto_curve: float = 1.0        # auto mode: memory -> weight exponent
+    hold_ms: float = 0.0
+    threshold_db: float = -20.0
+    ratio: float = 4.0
+    knee_db: float = 0.0
+    knee_shape: str = "quadratic"          # quadratic | hard | smooth
+    curve: list[list[float]] = field(default_factory=list)  # [[over_db, gr_db], ...]
+    ratio_curve: list[list[float]] = field(default_factory=list)  # [[over_db, ratio], ...]
+    ratio_ref: float = 0.0                 # ratio at which `curve` was measured
+    knee_ref: float = 0.0                  # knee at which `curve` was measured
+    hysteresis_db: float = 0.0
+    makeup_db: float = 0.0
+    auto_makeup: float = 0.0             # dB of output gain per dB of GR
+    input_gain_db: float = 0.0
+    output_gain_db: float = 0.0
+    mix: float = 1.0
+    sidechain_source: str = "input"        # input | output | external
+    sidechain_filters: list[dict[str, Any]] = field(default_factory=list)
+    stereo_link: str = "max"               # max | mean | sum | independent
+    output_stage: str = "none"             # none | tanh | table | clip
+    output_drive: float = 1.0
+    clip_level: float = 1.0
+    output_table: list[float] = field(default_factory=list)
+    output_table_range: float = 1.0
+    input_trim_db: float = 0.0
+    latency_samples: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CompressorParams":
+        known = {f.name for f in cls.__dataclass_fields__.values()}
+        clean = {k: v for k, v in data.items() if k in known}
+        return cls(**clean)
+
+
+def soft_knee_gr(over_db: float, ratio: float, knee_db: float,
+                 shape: str = "quadratic") -> float:
+    """Gain reduction in dB for an over-threshold amount."""
+    if ratio <= 1.0:
+        return 0.0
+    slope = 1.0 - 1.0 / ratio
+    if knee_db <= 0.0 or shape == "hard":
+        return max(0.0, over_db) * slope
+    half = knee_db * 0.5
+    if shape == "smooth":
+        # C1-continuous softplus-like knee. knee_db is the 10-90 % width.
+        # Use a logistic blend around the threshold.
+        k = 4.0 / max(knee_db, 0.01)
+        # Integral of a logistic transition, normalised so that far above
+        # threshold the asymptote is the hard-knee line.
+        z = np.clip(over_db * k, -60.0, 60.0)
+        return slope * (math.log1p(math.exp(z)) / k)
+    if over_db <= -half:
+        return 0.0
+    if over_db >= half:
+        return (over_db - half) * slope + half * slope
+    # Classic quadratic knee: GR is continuous and has zero slope at -half.
+    return slope * (over_db + half) ** 2 / (2.0 * max(knee_db, EPS))
+
+
+def curve_gr(over_db: float, curve: list[list[float]]) -> float:
+    if not curve:
+        return 0.0
+    xs = np.asarray([p[0] for p in curve], dtype=np.float64)
+    ys = np.asarray([p[1] for p in curve], dtype=np.float64)
+    return float(np.interp(over_db, xs, ys, left=0.0, right=ys[-1]))
+
+
+def target_gr(level_db: float, p: CompressorParams) -> float:
+    over = level_db - p.threshold_db
+    if not p.curve:
+        return soft_knee_gr(over, p.ratio, p.knee_db, p.knee_shape)
+
+    # The measured curve is the "personality". The ratio and knee controls
+    # trim it instead of replacing it outright.
+    ref_ratio = p.ratio_ref if p.ratio_ref > 1.001 else p.ratio
+    ref_denom = max(1.0 - 1.0 / max(ref_ratio, 1.001), 1e-6)
+    scale = (1.0 - 1.0 / max(p.ratio, 1.001)) / ref_denom
+    curve_part = curve_gr(over, p.curve) * scale
+
+    ref_knee = p.knee_ref if p.knee_ref > 0.01 else p.knee_db
+    if abs(p.knee_db - ref_knee) < 0.01:
+        return max(0.0, curve_part)
+    # Blend towards the parametric knee when the user moves the knee control.
+    w = float(np.clip(abs(p.knee_db - ref_knee) / max(ref_knee, 4.0), 0.0, 1.0))
+    param_part = soft_knee_gr(over, p.ratio, p.knee_db, p.knee_shape)
+    return max(0.0, curve_part * (1.0 - w) + param_part * w)
+
+
+# ---------------------------------------------------------------------------
+# compressor
+# ---------------------------------------------------------------------------
+
+class UniversalCompressor:
+    def __init__(self, params: CompressorParams, sample_rate: int, channels: int = 2):
+        self.p = params
+        self.sr = sample_rate
+        self.channels = channels
+        self.filters: list[list[Biquad]] = []
+        for _ in range(channels):
+            self.filters.append([Biquad(BiquadSpec(**f), sample_rate) for f in params.sidechain_filters])
+        self.reset()
+
+    def reset(self) -> None:
+        self.rms_state = np.zeros(self.channels, dtype=np.float64)
+        self.det_state = np.zeros(self.channels, dtype=np.float64)
+        self.gr = np.zeros(self.channels, dtype=np.float64)
+        self.gr_fast = np.zeros(self.channels, dtype=np.float64)
+        self.gr_slow = np.zeros(self.channels, dtype=np.float64)
+        self.gr_fast[:] = 0.0
+        self.gr_slow[:] = 0.0
+        self.release_memory = np.zeros(self.channels, dtype=np.float64)
+        self.hold = np.zeros(self.channels, dtype=np.float64)
+        self.fb_state = np.zeros(self.channels, dtype=np.float64)
+        self.prev_level_db = np.full(self.channels, -120.0, dtype=np.float64)
+        self.direction = np.zeros(self.channels, dtype=np.int8)
+        for fl in self.filters:
+            for f in fl:
+                f.reset()
+        self._update_coeffs()
+        self.last_gr_db = np.zeros(self.channels, dtype=np.float64)
+
+    def _update_coeffs(self) -> None:
+        p = self.p
+        self.attack_coeff = math.exp(-1.0 / max(p.attack_ms * 0.001 * self.sr, 1.0))
+        if p.release_mode == "program" and p.release_taus_ms:
+            self.release_curve = np.asarray(p.release_taus_ms, dtype=np.float64)
+            self.release_coeff = math.exp(-1.0 / max(p.release_ms * 0.001 * self.sr, 1.0))
+        else:
+            self.release_coeff = math.exp(-1.0 / max(p.release_ms * 0.001 * self.sr, 1.0))
+        self.release_fast_coeff = math.exp(-1.0 / max(p.release_fast_ms * 0.001 * self.sr, 1.0))
+        self.release_slow_coeff = math.exp(-1.0 / max(p.release_slow_ms * 0.001 * self.sr, 1.0))
+        self.release_memory_coeff = math.exp(-1.0 / max(p.release_memory_ms * 0.001 * self.sr, 1.0))
+        self.release_fast_fraction = float(np.clip(p.release_fast_fraction, 0.0, 1.0))
+        self.release_auto_depth = float(np.clip(p.release_auto_depth, 0.0, 1.0))
+        self.release_auto_curve = max(0.05, float(p.release_auto_curve))
+        self.rms_alpha = math.exp(-1.0 / max(p.rms_window_ms * 0.001 * self.sr, 1.0))
+        self.peak_release = math.exp(-1.0 / max(p.detector_release_ms * 0.001 * self.sr, 1.0))
+        self.hold_samples = max(0.0, p.hold_ms * 0.001 * self.sr)
+        self.input_gain = db_to_lin(p.input_gain_db)
+        self.makeup = db_to_lin(p.makeup_db + p.output_gain_db)
+        self.auto_makeup = float(p.auto_makeup)
+
+    def set_params(self, p: CompressorParams) -> None:
+        self.p = p
+        self._update_coeffs()
+
+    def _release_tau_ms(self, gr_db: float) -> float:
+        p = self.p
+        if p.release_mode == "program" and p.release_taus_ms:
+            xs = np.asarray([x[0] for x in p.release_taus_ms], dtype=np.float64)
+            ys = np.asarray([x[1] for x in p.release_taus_ms], dtype=np.float64)
+            return float(np.interp(gr_db, xs, ys, left=ys[0], right=ys[-1]))
+        return p.release_ms
+
+    def _release_coeff_for(self, gr_db: float) -> float:
+        if self.p.release_mode != "program" or not self.p.release_taus_ms:
+            return self.release_coeff
+        tau = max(self._release_tau_ms(gr_db) * 0.001 * self.sr, 1.0)
+        return math.exp(-1.0 / tau)
+
+    def _detector_value(self, x: float, ch: int) -> float:
+        if self.p.detector == "rms":
+            self.rms_state[ch] = self.rms_alpha * self.rms_state[ch] + (1.0 - self.rms_alpha) * x * x
+            return math.sqrt(max(self.rms_state[ch], 0.0))
+        # Peak rectifier with a short hold/release. Without this the raw |x|
+        # waveform modulates the gain computer at twice the carrier frequency,
+        # which is not how an analogue peak detector behaves.
+        v = abs(x)
+        if v >= self.det_state[ch]:
+            self.det_state[ch] = v
+        else:
+            self.det_state[ch] = self.peak_release * self.det_state[ch] + (1.0 - self.peak_release) * v
+        return self.det_state[ch]
+
+    def _filter_sc(self, x: float, ch: int) -> float:
+        for f in self.filters[ch]:
+            x = f.process(x)
+        return x
+
+    def _link(self, values: np.ndarray) -> float:
+        mode = self.p.stereo_link
+        if mode == "independent":
+            return float(values[0]) if values.size else 0.0
+        if mode == "sum":
+            return float(np.sum(values))
+        if mode == "mean":
+            return float(np.sqrt(np.mean(values * values)))
+        return float(np.max(values))
+
+    def _shape(self, x: float) -> float:
+        p = self.p
+        if p.output_stage == "tanh":
+            d = max(p.output_drive, 1e-3)
+            return float(math.tanh(d * x) / max(math.tanh(d), EPS))
+        if p.output_stage == "clip":
+            c = max(p.clip_level, EPS)
+            return float(np.clip(x, -c, c))
+        if p.output_stage == "table" and len(p.output_table) >= 2:
+            r = max(p.output_table_range, EPS)
+            u = np.clip((x / r) * 0.5 + 0.5, 0.0, 1.0)
+            n = len(p.output_table)
+            pos = u * (n - 1)
+            i = int(pos)
+            if i >= n - 1:
+                return float(p.output_table[-1])
+            f = pos - i
+            return float(p.output_table[i] * (1.0 - f) + p.output_table[i + 1] * f)
+        return x
+
+    def _target_lut(self) -> tuple[list[float], float, float, int]:
+        """Dense level -> target-GR table for the fast scalar path.
+
+        The reference path evaluates the measured curve and the ratio/knee
+        controls per sample. The table samples the same function on a 0.05 dB
+        grid, which is far below the resolution of the measurement and removes
+        a numpy call from the inner loop.
+        """
+        lo, hi, step = -120.0, 24.0, 0.05
+        count = int(round((hi - lo) / step)) + 1
+        lut = [target_gr(lo + i * step, self.p) for i in range(count)]
+        return lut, lo, step, count
+
+    def _process_fast(self, x: np.ndarray,
+                      record_gr: bool) -> tuple[np.ndarray, Optional[np.ndarray]]:
+        """Scalar inner loop for the common linked, no-external-sidechain case."""
+        p = self.p
+        n, ch = x.shape
+        out = np.empty_like(x)
+        gr_hist = np.empty((n, ch), dtype=np.float64) if record_gr else None
+        lut, lut_lo, lut_step, lut_n = self._target_lut()
+        inv_step = 1.0 / lut_step
+
+        rms0 = float(self.rms_state[0])
+        rms1 = float(self.rms_state[1]) if ch > 1 else rms0
+        det0 = float(self.det_state[0])
+        det1 = float(self.det_state[1]) if ch > 1 else det0
+        gr0, gr1 = float(self.gr[0]), (float(self.gr[1]) if ch > 1 else float(self.gr[0]))
+        gf0 = float(self.gr_fast[0])
+        gf1 = float(self.gr_fast[1]) if ch > 1 else gf0
+        gs0 = float(self.gr_slow[0])
+        gs1 = float(self.gr_slow[1]) if ch > 1 else gs0
+        mem0 = float(self.release_memory[0])
+        mem1 = float(self.release_memory[1]) if ch > 1 else mem0
+        hold0 = float(self.hold[0])
+        hold1 = float(self.hold[1]) if ch > 1 else hold0
+        fb0 = float(self.fb_state[0])
+        fb1 = float(self.fb_state[1]) if ch > 1 else fb0
+        f0 = self.filters[0]
+        f1 = self.filters[1] if self.channels > 1 else self.filters[0]
+        f0n = len(f0)
+
+        attack = self.attack_coeff
+        one_minus_attack = 1.0 - attack
+        release = self.release_coeff
+        rel_fast = self.release_fast_coeff
+        rel_slow = self.release_slow_coeff
+        rel_mem = self.release_memory_coeff
+        auto_depth = self.release_auto_depth
+        auto_curve = self.release_auto_curve
+        frac = self.release_fast_fraction
+        hold_samples = self.hold_samples
+        rms_alpha = self.rms_alpha
+        one_minus_rms = 1.0 - rms_alpha
+        peak_release = self.peak_release
+        one_minus_peak = 1.0 - peak_release
+        input_gain = self.input_gain
+        makeup_db = p.makeup_db + p.output_gain_db
+        auto_makeup = p.auto_makeup
+        mix = p.mix
+        one_minus_mix = 1.0 - mix
+        is_rms = p.detector == "rms"
+        feedback = p.topology == "feedback" or p.sidechain_source == "output"
+        dual = p.release_mode == "dual" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0
+        auto = p.release_mode == "auto" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0
+        stage = p.output_stage
+        return_gr = gr_hist
+        independent = p.stereo_link == "independent"
+        mode_link = p.stereo_link
+
+        def _lookup(level: float) -> float:
+            ldb = 20.0 * math.log10(level) if level > 1e-9 else -180.0
+            u = (ldb - lut_lo) * inv_step
+            if u <= 0.0:
+                return lut[0]
+            if u >= lut_n - 1:
+                return lut[lut_n - 1]
+            k = int(u)
+            fr = u - k
+            return lut[k] * (1.0 - fr) + lut[k + 1] * fr
+
+        for i in range(n):
+            dry0 = x[i, 0] * input_gain
+            dry1 = x[i, 1] * input_gain if ch > 1 else dry0
+            if feedback:
+                s0 = fb0
+                s1 = fb1
+            else:
+                s0 = dry0
+                s1 = dry1
+            for bq in f0:
+                s0 = bq.process(s0)
+            if ch > 1:
+                for bq in f1:
+                    s1 = bq.process(s1)
+            # detector
+            v0 = abs(s0)
+            if is_rms:
+                rms0 = rms_alpha * rms0 + one_minus_rms * s0 * s0
+                d0 = math.sqrt(max(rms0, 0.0))
+            elif v0 >= det0:
+                det0 = v0
+                d0 = det0
+            else:
+                det0 = peak_release * det0 + one_minus_peak * v0
+                d0 = det0
+            if ch > 1:
+                v1 = abs(s1)
+                if is_rms:
+                    rms1 = rms_alpha * rms1 + one_minus_rms * s1 * s1
+                    d1 = math.sqrt(max(rms1, 0.0))
+                elif v1 >= det1:
+                    det1 = v1
+                    d1 = det1
+                else:
+                    det1 = peak_release * det1 + one_minus_peak * v1
+                    d1 = det1
+            else:
+                d1 = d0
+            if independent:
+                tgt0 = _lookup(d0)
+                tgt1 = _lookup(d1) if ch > 1 else tgt0
+            else:
+                if mode_link == "sum":
+                    level = (d0 + d1) if ch > 1 else d0
+                elif mode_link == "mean":
+                    level = math.sqrt(0.5 * (d0 * d0 + d1 * d1))
+                else:
+                    level = d0 if d0 >= d1 else d1
+                tgt0 = _lookup(level)
+                tgt1 = tgt0
+
+            if auto:
+                if tgt0 > gr0:
+                    gf0 = attack * gf0 + one_minus_attack * tgt0
+                    gs0 = attack * gs0 + one_minus_attack * tgt0
+                    hold0 = hold_samples
+                elif hold0 > 0.0:
+                    hold0 -= 1.0
+                else:
+                    gf0 = rel_fast * gf0 + (1.0 - rel_fast) * tgt0
+                    gs0 = rel_slow * gs0 + (1.0 - rel_slow) * tgt0
+                if gr0 >= mem0:
+                    mem0 = gr0
+                else:
+                    mem0 = rel_mem * mem0 + (1.0 - rel_mem) * gr0
+                mm = mem0 if mem0 < 24.0 else 24.0
+                if mm < 0.0:
+                    mm = 0.0
+                w = auto_depth * ((mm / 12.0) ** auto_curve)
+                if w > 1.0:
+                    w = 1.0
+                gr0 = (1.0 - w) * gf0 + w * gs0
+                if ch > 1:
+                    if tgt1 > gr1:
+                        gf1 = attack * gf1 + one_minus_attack * tgt1
+                        gs1 = attack * gs1 + one_minus_attack * tgt1
+                        hold1 = hold_samples
+                    elif hold1 > 0.0:
+                        hold1 -= 1.0
+                    else:
+                        gf1 = rel_fast * gf1 + (1.0 - rel_fast) * tgt1
+                        gs1 = rel_slow * gs1 + (1.0 - rel_slow) * tgt1
+                    if gr1 >= mem1:
+                        mem1 = gr1
+                    else:
+                        mem1 = rel_mem * mem1 + (1.0 - rel_mem) * gr1
+                    mm1 = mem1 if mem1 < 24.0 else 24.0
+                    if mm1 < 0.0:
+                        mm1 = 0.0
+                    w1 = auto_depth * ((mm1 / 12.0) ** auto_curve)
+                    if w1 > 1.0:
+                        w1 = 1.0
+                    gr1 = (1.0 - w1) * gf1 + w1 * gs1
+            elif dual:
+                if tgt0 > gr0:
+                    gf0 = attack * gf0 + one_minus_attack * (tgt0 * frac)
+                    gs0 = attack * gs0 + one_minus_attack * (tgt0 * (1.0 - frac))
+                    hold0 = hold_samples
+                elif hold0 > 0.0:
+                    hold0 -= 1.0
+                else:
+                    gf0 = rel_fast * gf0 + (1.0 - rel_fast) * (tgt0 * frac)
+                    gs0 = rel_slow * gs0 + (1.0 - rel_slow) * (tgt0 * (1.0 - frac))
+                gr0 = gf0 + gs0
+                if ch > 1:
+                    if tgt1 > gr1:
+                        gf1 = attack * gf1 + one_minus_attack * (tgt1 * frac)
+                        gs1 = attack * gs1 + one_minus_attack * (tgt1 * (1.0 - frac))
+                        hold1 = hold_samples
+                    elif hold1 > 0.0:
+                        hold1 -= 1.0
+                    else:
+                        gf1 = rel_fast * gf1 + (1.0 - rel_fast) * (tgt1 * frac)
+                        gs1 = rel_slow * gs1 + (1.0 - rel_slow) * (tgt1 * (1.0 - frac))
+                    gr1 = gf1 + gs1
+            else:
+                if tgt0 > gr0:
+                    gr0 = attack * gr0 + one_minus_attack * tgt0
+                    hold0 = hold_samples
+                elif hold0 > 0.0:
+                    hold0 -= 1.0
+                else:
+                    rc = release
+                    if p.release_mode == "program" and p.release_taus_ms:
+                        tau = self._release_tau_ms(gr0)
+                        rc = math.exp(-1.0 / max(tau * 0.001 * self.sr, 1.0))
+                    gr0 = rc * gr0 + (1.0 - rc) * tgt0
+                if ch > 1:
+                    if tgt1 > gr1:
+                        gr1 = attack * gr1 + one_minus_attack * tgt1
+                        hold1 = hold_samples
+                    elif hold1 > 0.0:
+                        hold1 -= 1.0
+                    else:
+                        rc = release
+                        if p.release_mode == "program" and p.release_taus_ms:
+                            tau = self._release_tau_ms(gr1)
+                            rc = math.exp(-1.0 / max(tau * 0.001 * self.sr, 1.0))
+                        gr1 = rc * gr1 + (1.0 - rc) * tgt1
+
+            # gain cell and output
+            gc0 = 10.0 ** (-gr0 * 0.05)
+            g0 = 10.0 ** ((-gr0 + makeup_db + auto_makeup * gr0) * 0.05)
+            y0 = dry0 * g0
+            if stage != "none":
+                y0 = self._shape(y0)
+            out[i, 0] = dry0 * one_minus_mix + y0 * mix
+            if ch > 1:
+                gc1 = 10.0 ** (-gr1 * 0.05)
+                g1 = 10.0 ** ((-gr1 + makeup_db + auto_makeup * gr1) * 0.05)
+                y1 = dry1 * g1
+                if stage != "none":
+                    y1 = self._shape(y1)
+                out[i, 1] = dry1 * one_minus_mix + y1 * mix
+            else:
+                gc1 = gc0
+            fb0 = dry0 * gc0
+            fb1 = dry1 * gc1
+            if return_gr is not None:
+                return_gr[i, 0] = gr0
+                if ch > 1:
+                    return_gr[i, 1] = gr1
+
+        self.rms_state[0] = rms0
+        self.det_state[0] = det0
+        self.gr[0] = gr0
+        self.gr_fast[0] = gf0
+        self.gr_slow[0] = gs0
+        self.release_memory[0] = mem0
+        self.hold[0] = hold0
+        self.fb_state[0] = fb0
+        if ch > 1:
+            self.rms_state[1] = rms1
+            self.det_state[1] = det1
+            self.gr[1] = gr1
+            self.gr_fast[1] = gf1
+            self.gr_slow[1] = gs1
+            self.release_memory[1] = mem1
+            self.hold[1] = hold1
+            self.fb_state[1] = fb1
+        self.last_gr_db = np.array([gr0, gr1])[:ch]
+        return out, gr_hist
+
+    def process(self, audio: np.ndarray,
+                sidechain: Optional[np.ndarray] = None,
+                record_gr: bool = False) -> tuple[np.ndarray, Optional[np.ndarray]]:
+        x = np.asarray(audio, dtype=np.float64)
+        if x.ndim == 1:
+            x = x[:, None]
+        n, ch = x.shape
+        if ch != self.channels:
+            # Rebuild per-channel state for a different channel count.
+            self.channels = ch
+            self.filters = [[Biquad(BiquadSpec(**f), self.sr) for f in self.p.sidechain_filters] for _ in range(ch)]
+            self.reset()
+        sc = None
+        if sidechain is not None:
+            sc = np.asarray(sidechain, dtype=np.float64)
+            if sc.ndim == 1:
+                sc = sc[:, None]
+            if sc.shape[0] != n:
+                raise ValueError("sidechain length mismatch")
+        if sc is None and ch <= 2:
+            return self._process_fast(x, record_gr)
+        out = np.empty_like(x)
+        gr_hist = np.empty((n, ch), dtype=np.float64) if record_gr else None
+        p = self.p
+
+        for i in range(n):
+            det_vals = np.empty(ch, dtype=np.float64)
+            for c in range(ch):
+                if sc is not None:
+                    src = sc[i, min(c, sc.shape[1] - 1)]
+                elif p.topology == "feedback" or p.sidechain_source == "output":
+                    src = self.fb_state[c]
+                else:
+                    src = x[i, c] * self.input_gain
+                src = self._filter_sc(src, c)
+                det_vals[c] = self._detector_value(src, c)
+
+            linked = self._link(det_vals) if p.stereo_link != "independent" else 0.0
+            for c in range(ch):
+                level = linked if p.stereo_link != "independent" else det_vals[c]
+                level_db = 20.0 * math.log10(max(level, 1e-9))
+                tgt = target_gr(level_db, p)
+
+                # Static hysteresis is reported by the analyser but is not
+                # applied here. A direction-dependent threshold without a
+                # proper state model would create more artefacts than it
+                # explains. See docs/METHODOLOGY.md.
+                self.prev_level_db[c] = level_db
+
+                if p.release_mode == "auto" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0:
+                    # SSL-style programme-dependent release: two release
+                    # states plus a memory of how hard the unit has been
+                    # driven. The memory selects the slower state after a
+                    # sustained burst and lets the faster state take over
+                    # after a short peak.
+                    a = self.attack_coeff
+                    if tgt > self.gr[c]:
+                        self.gr_fast[c] = a * self.gr_fast[c] + (1.0 - a) * tgt
+                        self.gr_slow[c] = a * self.gr_slow[c] + (1.0 - a) * tgt
+                        self.hold[c] = self.hold_samples
+                    else:
+                        if self.hold[c] > 0.0:
+                            self.hold[c] -= 1.0
+                        else:
+                            af = self.release_fast_coeff
+                            aslow = self.release_slow_coeff
+                            self.gr_fast[c] = af * self.gr_fast[c] + (1.0 - af) * tgt
+                            self.gr_slow[c] = aslow * self.gr_slow[c] + (1.0 - aslow) * tgt
+                    if self.gr[c] >= self.release_memory[c]:
+                        self.release_memory[c] = self.gr[c]
+                    else:
+                        am = self.release_memory_coeff
+                        self.release_memory[c] = (am * self.release_memory[c]
+                                                  + (1.0 - am) * self.gr[c])
+                    mem = min(max(self.release_memory[c], 0.0), 24.0) / 12.0
+                    w = self.release_auto_depth * (mem ** self.release_auto_curve)
+                    w = float(np.clip(w, 0.0, 1.0))
+                    self.gr[c] = (1.0 - w) * self.gr_fast[c] + w * self.gr_slow[c]
+                elif p.release_mode == "dual" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0:
+                    frac = self.release_fast_fraction
+                    if tgt > self.gr[c]:
+                        a = self.attack_coeff
+                        self.gr_fast[c] = a * self.gr_fast[c] + (1.0 - a) * (tgt * frac)
+                        self.gr_slow[c] = a * self.gr_slow[c] + (1.0 - a) * (tgt * (1.0 - frac))
+                        self.hold[c] = self.hold_samples
+                    else:
+                        if self.hold[c] > 0.0:
+                            self.hold[c] -= 1.0
+                        else:
+                            af = self.release_fast_coeff
+                            aslo = self.release_slow_coeff
+                            self.gr_fast[c] = af * self.gr_fast[c] + (1.0 - af) * (tgt * frac)
+                            self.gr_slow[c] = aslo * self.gr_slow[c] + (1.0 - aslo) * (tgt * (1.0 - frac))
+                    self.gr[c] = self.gr_fast[c] + self.gr_slow[c]
+                elif tgt > self.gr[c]:
+                    a = self.attack_coeff
+                    self.gr[c] = a * self.gr[c] + (1.0 - a) * tgt
+                    self.hold[c] = self.hold_samples
+                else:
+                    if self.hold[c] > 0.0:
+                        self.hold[c] -= 1.0
+                    else:
+                        a = self._release_coeff_for(self.gr[c])
+                        self.gr[c] = a * self.gr[c] + (1.0 - a) * tgt
+
+                g_cell = db_to_lin(-self.gr[c])
+                g_out = db_to_lin(-self.gr[c] + p.makeup_db + p.output_gain_db
+                                  + p.auto_makeup * self.gr[c])
+                dry = x[i, c]
+                wet = dry * g_out
+                wet = self._shape(wet)
+                y = dry * (1.0 - p.mix) + wet * p.mix
+                out[i, c] = y
+                # Feedback detector observes the gain-cell output before makeup
+                # and before the output-stage shaper, which is the usual
+                # analogue topology.
+                self.fb_state[c] = dry * g_cell
+                if gr_hist is not None:
+                    gr_hist[i, c] = self.gr[c]
+        self.last_gr_db = self.gr.copy()
+        return out, gr_hist
+
+    def process_static(self, input_db: float, freq: float = 1000.0,
+                       seconds: float = 2.0) -> tuple[float, float]:
+        """Render a steady tone and return (output_db, gain_reduction_db)."""
+        n = int(round(seconds * self.sr))
+        t = np.arange(n, dtype=np.float64) / self.sr
+        # input_db is RMS dBFS for a sine.
+        x = np.sin(2.0 * np.pi * freq * t) * db_to_lin(input_db) * math.sqrt(2.0)
+        y, gr = self.process(x[:, None], record_gr=True)
+        tail = slice(int(n * 0.8), n)
+        out_db = 20.0 * math.log10(max(float(np.sqrt(np.mean(y[tail, 0] ** 2))), EPS))
+        gr_db = float(np.mean(gr[tail, 0])) if gr is not None else 0.0
+        return out_db, gr_db
+
+
+def save_params(params: CompressorParams, path: str | Path) -> None:
+    Path(path).write_text(json.dumps(params.to_dict(), indent=2), encoding="utf-8")
+
+
+def load_params(path: str | Path) -> CompressorParams:
+    return CompressorParams.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))

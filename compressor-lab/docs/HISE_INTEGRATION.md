@@ -1,0 +1,246 @@
+# HISE integration
+
+CompLens produces two deployment forms:
+
+1. **SNEX node + scriptnode network** - the recommended path. HISE compiles
+   SNEX to native code during export, so it is fast and does not require a
+   custom HISE build.
+2. **Portable C++17 header** - for a custom HISE C++ node, a project DLL, or
+   another host. This is the leanest option if you already have a C++ build
+   workflow.
+
+Both implement the same fitted model.
+
+## Option A: SNEX node and network
+
+### Files
+
+After `complens analyze ... --export`, the `hise/` folder contains:
+
+```
+UniversalCompressor.h       portable C++ core (not used by the SNEX path)
+universal_compressor.h      SNEX node header
+universal_compressor.xml    scriptnode network
+```
+
+### Install
+
+1. Copy `universal_compressor.h` into your HISE project:
+
+   ```
+   <Project>/DspNetworks/CodeLibrary/snex_node/universal_compressor.h
+   ```
+
+   Create the `snex_node` folder if it does not exist.
+
+2. Copy `universal_compressor.xml` into:
+
+   ```
+   <Project>/DspNetworks/Networks/universal_compressor.xml
+   ```
+
+3. Reload the project or reopen the DSP network list in HISE. The network
+   should appear as `universal_compressor`.
+
+4. Open the network. The node is a `core.snex_node` with
+   `ClassId = universal_compressor`. Compile it. If HISE reports a compile
+   error, open the SNEX editor for the node and check the error line.
+
+### Using it as an effect
+
+The network is a `container.chain` with one stereo SNEX node. Load it into a
+Scriptnode FX / Hardcoded Master FX module in your HISE project, or nest it
+inside your existing master chain. The node processes up to two channels. Mono
+input is duplicated internally for detection but only channel 0 is written.
+
+### Parameters
+
+The default `clone` profile declares these parameters in order. The order must
+match the `setParameter<P>` indices in the SNEX header.
+
+Profiles change the list. `la2a` exposes Input Drive, Peak Reduction and Output
+Gain only. `fairchild` exposes Input Drive, Threshold, Ratio, Attack,
+Release/Time Constant, Output Gain and Stereo Mode. `fet` and `vca` expose their
+usual control sets. See `complens/profiles.py` for the canonical definitions.
+
+| Index | ID | Range | Notes |
+| --- | --- | --- | --- |
+| 0 | Threshold | -60..0 dB | detector-domain threshold |
+| 1 | Ratio | 1..40 | gain-computer ratio |
+| 2 | Knee | 0..36 dB | soft-knee width |
+| 3 | Attack | 0.01..500 ms | one-pole time constant |
+| 4 | Release | 1..10000 ms | one-pole time constant |
+| 5 | Makeup | -36..36 dB | constant output gain |
+| 6 | Mix | 0..1 | dry/wet |
+| 7 | Detector | 0/1 | 0 peak, 1 RMS |
+| 8 | Topology | 0/1 | 0 feed-forward, 1 feedback |
+| 9 | SC HPF | 20..2000 Hz | sidechain high-pass |
+| 10 | SC LPF | 200..20000 Hz | sidechain low-pass |
+| 11 | Stereo Link | 0/1/2 | 0 max, 1 mean, 2 independent |
+| 12 | Output Drive | 0..12 | 0 disables the saturator |
+
+If HISE does not create the parameter controls automatically, add them in the
+SNEX parameter editor in exactly this order. The `ClassId` and `struct` name
+must both be `universal_compressor`.
+
+The profile order is stable. Model-v2 release values are hidden baked
+parameters, not new user controls: `releaseMode`, `releaseAuto`,
+`releaseFastMs`, `releaseSlowMs`, `releaseMemoryMs`, `releaseAutoDepth` and
+`releaseAutoCurve` are set from `model.json` and are not added to the profile
+table. A generated export from an auto-release model therefore still has the
+same 13 clone controls (or the smaller profile set); only the baked DSP state
+changes.
+
+For a native wrapper, `UniversalCompressor::setParameter(int, float)` uses the
+same index order, so it can be bound directly to a HISE parameter array.
+
+### Compiling to C++
+
+For a release build, use HISE's network compiler / `compile_networks` workflow.
+SNEX is translated to C++ and then compiled with the project. This is the
+efficient deployment path: there is no JIT and no interpreter at run time.
+
+### Troubleshooting
+
+- **Class not found**: the header file name and `ClassId` must match the struct
+  name, and the file must be in `CodeLibrary/snex_node`.
+- **Parameter order wrong**: reorder the XML parameters to match the indices in
+  the table above.
+- **No sound**: check the network is inside a stereo container and the node is
+  not bypassed. The SNEX node writes only the channels it receives.
+- **Compile error on `Math`**: HISE builds older than the current develop branch
+  may use a different SNEX math surface. The generated code uses only
+  `Math.exp`, `Math.log10`, `Math.pow`, `Math.sqrt`, `Math.tanh`, `Math.max`,
+  `Math.cos` and `Math.sin`, all of which are present in current HISE.
+
+## Option B: portable C++ core
+
+`UniversalCompressor.h` has no JUCE dependency. It is a normal C++17 class:
+
+```cpp
+#include "UniversalCompressor.h"
+
+complens::UniversalCompressor comp;
+
+void prepare(double sampleRate)
+{
+    comp.prepare(sampleRate, 2);
+
+    complens::Parameters p = comp.getParameters();
+    p.thresholdDb = -20.0f;
+    p.ratio = 4.0f;
+    p.kneeDb = 6.0f;
+    p.attackMs = 5.0f;
+    p.releaseMs = 120.0f;
+    comp.setParameters(p);
+}
+
+void process(juce::AudioBuffer<float>& buffer)
+{
+    comp.processBlock(buffer.getArrayOfWritePointers(),
+                      buffer.getNumChannels(),
+                      buffer.getNumSamples());
+}
+```
+
+For HISE, wrap it in a custom `HiseDspBase` node (or a project DLL effect) and
+forward `prepare` and `process`:
+
+```cpp
+void prepare(PrepareSpecs ps)
+{
+    comp.prepare(ps.sampleRate, ps.numChannels);
+}
+
+template <typename ProcessDataType> void process(ProcessDataType& data)
+{
+    comp.processBlock(data.getRawDataPointers(),
+                      data.getNumChannels(),
+                      data.getNumSamples());
+}
+```
+
+The exact HISE node boilerplate depends on the HISE version and the node type
+you derive from. The generated header is deliberately independent of that
+boilerplate so it can be dropped into whichever wrapper you use.
+
+### C++ performance notes
+
+Measured on this development machine (MSVC 2022, `/O2 /std:c++17`, 48 kHz,
+stereo, BUSTERse model with a 64-point curve and one sidechain high-pass):
+20 s of programme material in 0.052 s, or about 384x realtime / 0.26 % of one
+core. The compiled output matched the Python reference to float32 precision
+(correlation 1.0, maximum absolute error 8.4e-5). This does not include a HISE
+wrapper or host buffer copy, so treat it as the cost of the core itself.
+
+The SNEX path was also compiled with the HISE 2024 build in this workspace and
+measured through the compiled network DLL: 337x realtime in 512-sample blocks
+(0.30 % of one core), 400x for a single large block. It matched the Python
+reference with correlation 0.99996 and maximum error 0.0106. The generated node
+includes the `handleHiseEvent` and `processFrame` callbacks and unique node IDs
+that this HISE build requires.
+
+- One detector calculation per linked frame, not per channel.
+- No allocation in `processBlock`.
+- One `log10` and one `pow` per sample per channel. If this is measurable in
+  your profile, replace them with a dB lookup table or a fast `exp2`/`log2`
+  approximation; the rest of the algorithm is unchanged.
+- The gain curve is a 64-point table with linear interpolation. The linear
+  search is not a bottleneck at the measured headroom; a binary search or a
+  denser precomputed table is a straightforward upgrade on a low-power target.
+- The sidechain supports up to two biquads.
+- The output stage supports tanh, hard clip, or a table.
+
+## Which path is more efficient?
+
+**Native C++ header** is the most efficient: no node wrapper, no scriptnode
+dispatch, and the compiler can inline the whole per-sample path.
+
+**SNEX** is close. HISE's C++ exporter turns the SNEX node into C++ and compiles
+it with the plugin. For most compressors the difference is below the noise
+floor of a profiling run. SNEX is much easier to deploy and update, so it is the
+default recommendation.
+
+One accuracy note: the SNEX node implements the output stage as a `tanh`
+saturator. If the fitted model contains a measured output-stage table (for
+example from a bypass capture), the native C++ header reproduces that table
+exactly; the SNEX node approximates it with the fitted drive. Use the C++ path
+if the output-stage shape is essential.
+
+Use the native header when:
+
+- you already maintain a custom HISE C++ node or project DLL;
+- you need to avoid the SNEX wrapper for CPU or code-size reasons;
+- you want to share the same core with a non-HISE host.
+
+Use SNEX when:
+
+- you want a drop-in network without rebuilding HISE;
+- you want to iterate on the model in the HISE editor;
+- you want HISE's network compiler to bake the final code into the plugin.
+
+## Signal chain placement
+
+The model includes its own makeup gain and output stage. Place it where the
+original compressor sat:
+
+- before the cabinet/IR if the original was a pedal;
+- after the amp if the original was a studio compressor;
+- in the master chain if the original was a bus compressor.
+
+If the original unit's gain staging is part of the sound, capture it with the
+same input and output levels you intend to use. The model's `makeupDb` is a
+constant fitted from the probe; it is not an automatic gain compensation that
+tracks reduction.
+
+## Presets and parameter smoothing
+
+The generated C++ class applies parameter changes immediately. HISE's parameter
+system may already smooth modulation. If you hear zipper noise, add a one-pole
+smoother around threshold, ratio, attack, release and makeup in the wrapper.
+The audio path itself does not allocate or lock.
+
+## Licensing
+
+The generated code is yours to use in your project. HISE itself is GPLv3 or
+commercial; the generated SNEX header and C++ core do not change that.

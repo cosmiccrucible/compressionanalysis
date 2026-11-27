@@ -1,0 +1,22 @@
+{
+  "plugin": "BUSTERse",
+  "binary": "D:\\Coding\\compressionanalysis\\validationvsts\\BUSTERse.vst3\\Contents\\x86_64-win\\BUSTERse.vst3",
+  "parameters": {
+    "threshold_db": -6,
+    "ratio": "4:1",
+    "attack_time": 10,
+    "release_time": "Auto",
+    "compressor_mix": 100,
+    "make_up_gain_db": 0.0,
+    "boost_db": 0,
+    "hpf_hz": 20,
+    "hf": 100,
+    "mid_gain_db": 0,
+    "transient_mix": 0,
+    "xformer": 0,
+    "turbo": 0,
+    "oversampling": "Oversampling Off",
+    "bypass": false
+  },
+  "latency_samples": null
+}

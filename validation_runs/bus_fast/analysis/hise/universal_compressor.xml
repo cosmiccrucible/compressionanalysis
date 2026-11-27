@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Network ID="universal_compressor" AllowCompilation="1" Version="0.0.0">
+  <Node FactoryPath="container.chain" ID="universal_compressor" Bypassed="0" Name="universal_compressor" ShowParameters="1">
+    <Nodes>
+      <Node ID="universal_compressor_node" FactoryPath="core.snex_node" Bypassed="0" Name="universal_compressor">
+        <Properties>
+          <Property ID="ClassId" Value="universal_compressor"/>
+        </Properties>
+        <ComplexData>
+          <Tables/>
+          <SliderPacks/>
+          <AudioFiles/>
+          <Filters/>
+          <DisplayBuffers/>
+        </ComplexData>
+        <Parameters>
+          <Parameter ID="Threshold" MinValue="-60" MaxValue="0" Value="-28.1897" DefaultValue="-28.1897" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Ratio" MinValue="1" MaxValue="40" Value="4.7" DefaultValue="4.7" StepSize="0.01" Automated="1"/>
+          <Parameter ID="Knee" MinValue="0" MaxValue="36" Value="23" DefaultValue="23" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Attack" MinValue="0.01" MaxValue="500" Value="25.6211" DefaultValue="25.6211" StepSize="0.01" Automated="1"/>
+          <Parameter ID="Release" MinValue="1" MaxValue="10000" Value="21.5553" DefaultValue="21.5553" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Makeup" MinValue="-36" MaxValue="36" Value="-0.1172" DefaultValue="-0.1172" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Mix" MinValue="0" MaxValue="1" Value="1" DefaultValue="1" StepSize="0.001" Automated="1"/>
+        </Parameters>
+      </Node>
+    </Nodes>
+    <Parameters/>
+  </Node>
+</Network>

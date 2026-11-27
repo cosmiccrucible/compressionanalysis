@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Audio and captures (regenerate; never commit renders)
+*.wav
+*.f32
+!compressor-lab/examples/*.wav
+compressor-lab/captures/
+compressor-lab/tests/_*/
+compressor-lab/tests/selftest*/
+
+# Third-party plugin binaries used by validation (kept on disk only)
+validationvsts/
+
+# HISE build output in the SNEX test project
+hise_test_project/DspNetworks/Binaries/dll/
+hise_test_project/DspNetworks/Binaries/Builds/
+hise_test_project/DspNetworks/Binaries/JuceLibraryCode/
+hise_test_project/DspNetworks/Binaries/*.jucer
+hise_test_project/DspNetworks/Binaries/batchCompile.bat
+*.dll
+*.exp
+*.lib
+*.pdb
+*.obj
+
+# Model weights belong only in namforge-models
+*.nam
+*.pt
+*.ckpt
+*.safetensors

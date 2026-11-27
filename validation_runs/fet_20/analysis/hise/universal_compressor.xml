@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Network ID="universal_compressor" AllowCompilation="1" Version="0.0.0">
+  <Node FactoryPath="container.chain" ID="universal_compressor" Bypassed="0" Name="universal_compressor" ShowParameters="1">
+    <Nodes>
+      <Node ID="universal_compressor_node" FactoryPath="core.snex_node" Bypassed="0" Name="universal_compressor">
+        <Properties>
+          <Property ID="ClassId" Value="universal_compressor"/>
+        </Properties>
+        <ComplexData>
+          <Tables/>
+          <SliderPacks/>
+          <AudioFiles/>
+          <Filters/>
+          <DisplayBuffers/>
+        </ComplexData>
+        <Parameters>
+          <Parameter ID="Input Drive" MinValue="-24" MaxValue="24" Value="0" DefaultValue="0" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Threshold" MinValue="-60" MaxValue="0" Value="-24.7897" DefaultValue="-24.7897" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Ratio" MinValue="1" MaxValue="40" Value="4.1" DefaultValue="4.1" StepSize="0.01" Automated="1"/>
+          <Parameter ID="Attack" MinValue="0.01" MaxValue="100" Value="0.01" DefaultValue="0.01" StepSize="0.01" Automated="1"/>
+          <Parameter ID="Release" MinValue="1" MaxValue="5000" Value="5.7601" DefaultValue="5.7601" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Output Gain" MinValue="-24" MaxValue="24" Value="-16.1668" DefaultValue="-16.1668" StepSize="0.1" Automated="1"/>
+        </Parameters>
+      </Node>
+    </Nodes>
+    <Parameters/>
+  </Node>
+</Network>

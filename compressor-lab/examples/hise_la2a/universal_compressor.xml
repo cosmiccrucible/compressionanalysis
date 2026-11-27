@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Network ID="universal_compressor" AllowCompilation="1" Version="0.0.0">
+  <Node FactoryPath="container.chain" ID="universal_compressor" Bypassed="0" Name="universal_compressor" ShowParameters="1">
+    <Nodes>
+      <Node ID="universal_compressor_node" FactoryPath="core.snex_node" Bypassed="0" Name="universal_compressor">
+        <Properties>
+          <Property ID="ClassId" Value="universal_compressor"/>
+        </Properties>
+        <ComplexData>
+          <Tables/>
+          <SliderPacks/>
+          <AudioFiles/>
+          <Filters/>
+          <DisplayBuffers/>
+        </ComplexData>
+        <Parameters>
+          <Parameter ID="Input Drive" MinValue="-24" MaxValue="24" Value="0" DefaultValue="0" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Peak Reduction" MinValue="-60" MaxValue="0" Value="-23.9897" DefaultValue="-23.9897" StepSize="0.1" Automated="1"/>
+          <Parameter ID="Output Gain" MinValue="-24" MaxValue="24" Value="0" DefaultValue="0" StepSize="0.1" Automated="1"/>
+        </Parameters>
+      </Node>
+    </Nodes>
+    <Parameters/>
+  </Node>
+</Network>

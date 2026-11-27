@@ -1,0 +1,231 @@
+"""Command line interface."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from . import __version__
+from .analysis import analyze_capture, save_analysis, model_from_analysis
+from .audio import read_wav, write_wav
+from .export import write_hise_export
+from .model import CompressorParams, UniversalCompressor, load_params, save_params
+from .profiles import profile_names
+from .report import write_report
+from .signals import ProbeConfig, write_probe
+
+
+def _print_summary(result: dict) -> None:
+    s = result["summary"]
+    print(f"  topology     : {s['topology']}")
+    print(f"  detector     : {s['detector']}")
+    print(f"  threshold    : {s['threshold_db']:.2f} dB ({result['static']['domain']})")
+    print(f"  ratio        : {s['ratio']:.2f} : 1")
+    print(f"  knee         : {s['knee_db']:.2f} dB")
+    print(f"  attack       : {s['attack_ms']:.2f} ms")
+    print(f"  release      : {s['release_ms']:.2f} ms ({s['release_mode']})")
+    print(f"  sidechain    : {s['sidechain_filter']}")
+    print(f"  stereo       : {s['stereo_link']}")
+    if result.get("validation", {}).get("available"):
+        v = result["validation"]
+        print(f"  validation   : corr {v['output_correlation']:.4f}, "
+              f"GR RMSE {v.get('gr_rmse_db')} dB")
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    cfg = ProbeConfig(sample_rate=args.sr, channels=args.channels)
+    if args.quick:
+        cfg.static_step_s = 0.55
+        cfg.static_gap_s = 0.12
+        cfg.knee_step_s = 0.28
+        cfg.knee_gap_s = 0.08
+        cfg.release_tail_s = 1.2
+        cfg.burst_gap_s = 0.5
+        cfg.include_hysteresis_sweep = False
+        cfg.include_program_noise = False
+    if args.long_release:
+        # Optical and vari-mu units can have a slow release tail of 10 s or
+        # more. The extra time is deliberate; do not use --quick with this.
+        cfg.release_tail_s = max(cfg.release_tail_s, 15.0)
+        cfg.include_program_noise = True
+        cfg.burst_gap_s = max(cfg.burst_gap_s, 2.0)
+    if args.slow_static:
+        if args.quick:
+            print("warning: --slow-static overrides --quick step lengths")
+        cfg.apply_slow_static()
+    wav, manifest = write_probe(args.out, cfg, bit_depth=args.bit_depth)
+    print(f"wrote {wav}")
+    print(f"wrote {manifest}")
+    print(f"duration {json.loads(manifest.read_text())['duration']:.1f} s, "
+          f"{cfg.sample_rate} Hz, {cfg.channels} ch")
+    print("Render probe.wav through the compressor at the same sample rate, "
+          "then run: complens analyze probe.wav processed.wav")
+    return 0
+
+
+def cmd_analyze(args: argparse.Namespace) -> int:
+    result = analyze_capture(args.probe, args.processed, args.manifest,
+                             validate=not args.no_validate,
+                             bypass_path=args.bypass,
+                             settings_path=args.settings,
+                             validate_seconds=args.validate_seconds,
+                             fit_dynamics=args.fit_dynamics)
+    out = Path(args.out) if args.out else Path(args.processed).with_suffix("").parent / "analysis"
+    out.mkdir(parents=True, exist_ok=True)
+    analysis_path = out / "analysis.json"
+    save_analysis(result, analysis_path)
+    save_params(model_from_analysis(result), out / "model.json")
+    html_path = write_report(result, out / "report.html")
+    print(f"wrote {analysis_path}")
+    print(f"wrote {html_path}")
+    _print_summary(result)
+    if args.export:
+        paths = write_hise_export(model_from_analysis(result), out / "hise",
+                                  node_name=args.name, parametric=args.parametric,
+                                  profile=args.profile)
+        print("wrote HISE export:")
+        for key, path in paths.items():
+            print(f"  {key}: {path}")
+    return 0
+
+
+def cmd_render(args: argparse.Namespace) -> int:
+    model_path = Path(args.model)
+    data = json.loads(model_path.read_text(encoding="utf-8"))
+    if data.get("kind") == "complens_analysis":
+        p = model_from_analysis(data)
+    elif "model" in data:
+        p = CompressorParams.from_dict(data["model"])
+    else:
+        p = CompressorParams.from_dict(data)
+    x, sr = read_wav(args.input)
+    model = UniversalCompressor(p, sr, x.shape[1])
+    y, _ = model.process(x)
+    write_wav(args.output, y, sr, bit_depth=args.bit_depth)
+    print(f"wrote {args.output} ({x.shape[0] / sr:.2f} s)")
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    data = json.loads(Path(args.model).read_text(encoding="utf-8"))
+    if data.get("kind") == "complens_analysis":
+        p = model_from_analysis(data)
+    elif "model" in data:
+        p = CompressorParams.from_dict(data["model"])
+    else:
+        p = CompressorParams.from_dict(data)
+    paths = write_hise_export(p, args.out, node_name=args.name,
+                              parametric=args.parametric, profile=args.profile)
+    for key, path in paths.items():
+        print(f"wrote {key}: {path}")
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    data = json.loads(Path(args.analysis).read_text(encoding="utf-8"))
+    path = write_report(data, args.out, title=args.title)
+    print(f"wrote {path}")
+    return 0
+
+
+def cmd_batch(args: argparse.Namespace) -> int:
+    from .batch import run_batch
+    run_batch(args.root, args.out, validate=args.validate)
+    return 0
+
+
+def cmd_selftest(args: argparse.Namespace) -> int:
+    from .selftest import run_selftest
+    return run_selftest(Path(args.out), quick=args.quick)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="complens",
+        description="Measure an unknown compressor, fit a universal model, and export HISE code.",
+    )
+    p.add_argument("--version", action="version", version=__version__)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    q = sub.add_parser("probe", help="generate the measurement probe WAV + manifest")
+    q.add_argument("--out", required=True)
+    q.add_argument("--sr", type=int, default=48000)
+    q.add_argument("--channels", type=int, default=2, choices=(1, 2))
+    q.add_argument("--bit-depth", type=int, default=32, choices=(16, 24, 32))
+    q.add_argument("--quick", action="store_true", help="shorter, less accurate probe")
+    q.add_argument("--long-release", action="store_true",
+                   help="15 s release tails for optical/vari-mu compressors")
+    q.add_argument("--slow-static", action="store_true",
+                   help="6 s static steps and 2 s resets (slow-release units)")
+    q.set_defaults(func=cmd_probe)
+
+    a = sub.add_parser("analyze", help="analyse a rendered probe")
+    a.add_argument("probe")
+    a.add_argument("processed")
+    a.add_argument("--manifest", default=None)
+    a.add_argument("--out", default=None)
+    a.add_argument("--bypass", default=None,
+                   help="optional render of the same probe through the bypassed unit")
+    a.add_argument("--settings", default=None,
+                   help="optional JSON file with the front-panel settings for this capture")
+    a.add_argument("--no-validate", action="store_true")
+    a.add_argument("--validate-seconds", type=float, default=60.0,
+                   help="length of the model-vs-capture validation excerpt; 0 = full probe")
+    a.add_argument("--fit-dynamics", action="store_true",
+                   help="refine attack/release against the measured GR envelopes")
+    a.add_argument("--export", action="store_true", help="also write HISE code next to the report")
+    a.add_argument("--parametric", action="store_true",
+                   help="export a fully parametric gain computer instead of the measured curve")
+    a.add_argument("--profile", default="clone", choices=profile_names(),
+                   help="control surface: clone, la2a, fairchild, fet or vca")
+    a.add_argument("--name", default="universal_compressor")
+    a.set_defaults(func=cmd_analyze)
+
+    r = sub.add_parser("render", help="render a fitted model over a WAV file")
+    r.add_argument("model")
+    r.add_argument("input")
+    r.add_argument("output")
+    r.add_argument("--bit-depth", type=int, default=32, choices=(16, 24, 32))
+    r.set_defaults(func=cmd_render)
+
+    e = sub.add_parser("export", help="generate C++, SNEX and network XML for HISE")
+    e.add_argument("model")
+    e.add_argument("--out", required=True)
+    e.add_argument("--name", default="universal_compressor")
+    e.add_argument("--parametric", action="store_true",
+                   help="use threshold/ratio/knee formula instead of the measured curve")
+    e.add_argument("--profile", default="clone", choices=profile_names(),
+                   help="control surface: clone, la2a, fairchild, fet or vca")
+    e.set_defaults(func=cmd_export)
+
+    rep = sub.add_parser("report", help="write an HTML report from analysis.json")
+    rep.add_argument("analysis")
+    rep.add_argument("--out", required=True)
+    rep.add_argument("--title", default=None)
+    rep.set_defaults(func=cmd_report)
+
+    b = sub.add_parser("batch", help="analyse one capture per front-panel setting")
+    b.add_argument("root")
+    b.add_argument("--out", default=None)
+    b.add_argument("--validate", action="store_true")
+    b.set_defaults(func=cmd_batch)
+
+    st = sub.add_parser("selftest", help="run a synthetic end-to-end validation")
+    st.add_argument("--out", default="selftest")
+    st.add_argument("--quick", action="store_true")
+    st.set_defaults(func=cmd_selftest)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
