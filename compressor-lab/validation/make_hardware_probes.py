@@ -25,7 +25,7 @@ from complens.signals import ProbeConfig, write_probe
 LA2A = ProbeConfig(
     sample_rate=48000,
     channels=1,
-    static_levels_db=(-48.0, -40.0, -32.0, -24.0, -16.0, -8.0, 0.0),
+    static_levels_db=(-48.0, -40.0, -32.0, -24.0, -16.0, -8.0, -4.0),
     static_step_s=8.0,
     static_gap_s=2.0,
     knee_levels_db=(-32.0, -30.0, -28.0, -26.0, -24.0, -22.0,
@@ -37,16 +37,19 @@ LA2A = ProbeConfig(
     release_tail_s=12.0,
     burst_gap_s=1.5,
     sc_freqs_hz=(40.0, 160.0, 630.0, 2500.0, 10000.0),
-    dist_levels_db=(-48.0, -36.0, -24.0, -12.0, 0.0),
+    dist_levels_db=(-48.0, -36.0, -24.0, -12.0, -4.0),
     include_hysteresis_sweep=True,
     include_program_noise=True,
 )
+
+# Sine RMS levels stop at -4 dBFS (peak about -1 dBFS): a 0 dBFS RMS sine peaks
+# at +3 dBFS and clips the float file at full scale on most players.
 
 SSL_BUS = ProbeConfig(
     sample_rate=48000,
     channels=2,
     static_levels_db=(-48.0, -44.0, -40.0, -36.0, -32.0, -28.0, -24.0,
-                      -20.0, -16.0, -12.0, -8.0, -4.0, 0.0),
+                      -20.0, -16.0, -12.0, -8.0, -4.0),
     static_step_s=3.0,
     static_gap_s=1.0,
     knee_levels_db=(-28.0, -26.0, -24.0, -22.0, -20.0,
@@ -58,7 +61,7 @@ SSL_BUS = ProbeConfig(
     release_tail_s=8.0,
     burst_gap_s=1.5,
     sc_freqs_hz=(40.0, 160.0, 630.0, 2500.0, 10000.0),
-    dist_levels_db=(-48.0, -36.0, -24.0, -12.0, 0.0),
+    dist_levels_db=(-48.0, -36.0, -24.0, -12.0, -4.0),
     include_hysteresis_sweep=False,
     include_program_noise=True,
 )

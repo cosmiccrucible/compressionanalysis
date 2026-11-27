@@ -1,0 +1,14 @@
+{
+  "threshold": null,
+  "ratio": null,
+  "attack_ms": null,
+  "release_ms": null,
+  "knee": null,
+  "makeup_db": null,
+  "detector": null,
+  "topology": null,
+  "sidechain_hpf_hz": null,
+  "sidechain_lpf_hz": null,
+  "stereo_link": null,
+  "notes": "Fill in only what the front panel shows. Leave unknown values null or delete the key."
+}
