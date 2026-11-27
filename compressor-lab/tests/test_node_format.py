@@ -49,12 +49,16 @@ class NodeFormatTests(unittest.TestCase):
     def test_layout_constants(self):
         self.assertEqual(nf.LENGTH, len(nf.encode(CompressorParams())))
         self.assertEqual(nf.CURVE_OFFSET, 3 + len(nf.SCALARS))
-        self.assertEqual(nf.LENGTH, nf.TABLE_OFFSET + 2 + 129)
+        self.assertEqual(nf.LENGTH_V1, nf.TABLE_OFFSET + 2 + 129)
+        self.assertEqual(nf.LENGTH_V1, 335)
+        self.assertEqual(nf.LENGTH, 337)
+        self.assertEqual(nf.EXT_OFFSET, nf.LENGTH_V1)
 
     def test_header_and_float32(self):
         d = nf.encode(sample_params())
         self.assertEqual(d[0], 7031.0)
-        self.assertEqual(d[1], 1.0)
+        self.assertEqual(d[1], 2.0)
+        self.assertEqual(d[2], 337.0)
         self.assertEqual(d[2], float(len(d)))
         self.assertTrue(all(float(np.float32(v)) == v for v in d))
         self.assertTrue(all(np.isfinite(d)))
@@ -118,14 +122,75 @@ class NodeFormatTests(unittest.TestCase):
         d = nf.encode(CompressorParams())
         for bad in (
             [8000.0] + d[1:],                       # magic
-            d[:1] + [2.0] + d[2:],                  # version
+            d[:1] + [3.0] + d[2:],                  # unknown version
+            d[:1] + [0.0] + d[2:],                  # unknown version
             d[:2] + [float(nf.LENGTH + 1)] + d[3:],  # declared length
+            d[:2] + [float(nf.LENGTH_V1)] + d[3:],   # v2 with a v1 length
+            d[:1] + [1.0] + d[2:],                  # v1 with a v2 length
             d[:-1],                                 # short
             [],
         ):
             with self.assertRaises(ValueError):
                 nf.decode(bad)
         self.assertEqual(nf.decode(d + [0.0])["length"], nf.LENGTH)  # longer is fine
+
+    def _with_ext(self, count, lin):
+        d = nf.encode(CompressorParams())
+        d[nf.EXT_OFFSET] = count
+        d[nf.EXT_OFFSET + 1] = lin
+        return d
+
+    def test_release_lin_round_trip(self):
+        p = dataclasses.replace(sample_params(), release_ms=1.0e6, release_lin_db_s=4.3)
+        d = nf.encode(p)
+        self.assertEqual(len(d), 337)
+        self.assertEqual(d[nf.EXT_OFFSET], 1.0)
+        r = nf.decode(d)
+        self.assertEqual(r["version"], 2)
+        self.assertEqual(r["release_lin_db_s"], float(np.float32(4.3)))
+        self.assertEqual(r["scalars"]["release_ms"], 1.0e6)
+        self.assertEqual(nf.decode(nf.encode(sample_params()))["release_lin_db_s"], 0.0)
+
+    def test_version1_compat_decode(self):
+        d = nf.encode(sample_params())
+        v1 = [d[0], 1.0, float(nf.LENGTH_V1)] + d[3:nf.LENGTH_V1]
+        self.assertEqual(len(v1), 335)
+        r = nf.decode(v1)
+        self.assertEqual(r["version"], 1)
+        self.assertEqual(r["length"], 335)
+        self.assertEqual(r["release_lin_db_s"], 0.0)
+        self.assertEqual(r["scalars"], nf.decode(d)["scalars"])
+        self.assertEqual(r["output_table"], nf.decode(d)["output_table"])
+        self.assertEqual(nf.decode(v1 + [9.0, 9.0])["length"], 335)  # trailing ignored
+        with self.assertRaises(ValueError):
+            nf.decode(v1[:-1])
+
+    def test_extension_rejections(self):
+        for count, lin in ((0.0, 1.0), (-1.0, 1.0), (1.0, -0.5), (1.0, float("nan")),
+                           (1.0, float("inf")), (1.5, 1.0)):
+            with self.assertRaises(ValueError, msg=(count, lin)):
+                nf.decode(self._with_ext(count, lin))
+        nf.decode(self._with_ext(1.0, 0.0))  # zero is valid
+
+    def test_encode_clamps_negative_rate(self):
+        p = dataclasses.replace(CompressorParams(), release_lin_db_s=-3.0)
+        self.assertEqual(nf.decode(nf.encode(p))["release_lin_db_s"], 0.0)
+
+    def test_node_release_default_not_clamped(self):
+        p = dataclasses.replace(CompressorParams(), release_ms=72000.0, release_lin_db_s=4.3)
+        self.assertEqual(nf.node_parameters(p)["Release"], 72000.0)
+
+    def test_extension_layout_matches_core_header(self):
+        text = CORE_HEADER.read_text(encoding="utf-8")
+        self.assertIn("constexpr int kVersion1 = 1;", text)
+        for const, value in (("kLengthV1", nf.LENGTH_V1), ("kLength", nf.LENGTH),
+                             ("kExtOffset", nf.EXT_OFFSET), ("kExtCount", nf.EXT_COUNT)):
+            m = re.search(rf"constexpr int {const} = ([^;]+);", text)
+            self.assertIsNotNone(m, const)
+        self.assertIn("kLengthV1 = kTableOffset + 2 + kTableValues;", text)
+        self.assertIn("kExtOffset = kLengthV1;", text)
+        self.assertIn("kLength = kExtOffset + 1 + kExtCount;", text)
+        self.assertEqual(nf.EXT_COUNT, 1)
 
     def test_empty_model_has_empty_blocks(self):
         r = nf.decode(nf.encode(CompressorParams()))
@@ -207,7 +272,7 @@ class NodeFormatTests(unittest.TestCase):
             path = nf.write_node_json(p, Path(d) / "x.node.json", profile="clone")
             doc = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(doc["format"], "complens-node")
-        self.assertEqual(doc["version"], 1)
+        self.assertEqual(doc["version"], 2)
         self.assertEqual(doc["profile"], "clone")
         self.assertEqual(doc["name"], "t")
         self.assertEqual(len(doc["data"]), nf.LENGTH)

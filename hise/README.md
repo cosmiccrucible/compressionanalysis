@@ -1,7 +1,8 @@
 # CompLensComp - runtime compressor node for HISE
 
 `CompLensComp` is a scriptnode third-party C++ node that runs any CompLens
-compressor model without recompiling. The model is a 335-float array that lives
+compressor model without recompiling. The model is a 337-float array (format
+version 2; version 1, 335 floats, still loads) that lives
 in the node's SliderPack; a HiseScript helper fills it from a `*.node.json`
 file. The node also publishes its gain reduction to a meter display buffer and
 to a modulation output, and accepts an external sidechain.
@@ -36,7 +37,7 @@ Parameters (names are exact; the loader sets them by name):
 | 2 | Ratio | 1..40 | 4 | |
 | 3 | Knee | 0..36 dB | 0 | |
 | 4 | Attack | 0.01..500 ms | 10 | skewed |
-| 5 | Release | 1..10000 ms | 100 | skewed; scales the model's release family |
+| 5 | Release | 1..1000000 ms | 100 | skewed (centre 300 ms); scales the model's release family |
 | 6 | Makeup | -36..36 dB | 0 | |
 | 7 | Mix | 0..1 | 1 | |
 | 8 | Stereo Link | Max / Mean / Sum / Independent | Max | |
@@ -100,7 +101,7 @@ python -m complens export model.json --out <dir> --name bus_auto --node
 ```
 
 This writes `<dir>/bus_auto.node.json` next to the usual C++/SNEX/XML exports.
-Format: `{"format": "complens-node", "version": 1, "name", "profile", "data": [335 floats],
+Format: `{"format": "complens-node", "version": 2, "name", "profile", "data": [337 floats],
 "parameters": {...12 knobs...}}`. `complens analyze ... --export --node` writes it to
 `<out>/hise/<name>.node.json` as well.
 
@@ -120,7 +121,8 @@ CompLens.loadModel("CompLensFX", 0, nodeFile,
 
 - `source`: a File object, an already parsed object, or a string path (absolute,
   or relative to the UserPresets folder). `loadModelFromString(...)` takes the JSON text.
-- It checks `format == "complens-node"`, `version == 1` and `data.length == 335`,
+- It checks `format == "complens-node"`, `version == 1` with `data.length == 335` or
+  `version == 2` with `data.length == 337`,
   resizes the SliderPack (`setNumSliders`) and calls `setAllValues(data)`, then sets
   each entry of `parameters` on the node by name.
 - `options.network` / `options.node` are required for the knobs: a node's
@@ -257,7 +259,7 @@ Script equivalent: `Synth.getRoutingMatrix("CompLensFX")`, `setNumChannels(4)`,
 
 Known limits:
 
-- The model check runs on the audio thread once per block (a 1.3 kB compare).
+- The model check runs on the audio thread once per block (a 1.3 kB compare of the received length, 335 or 337 floats; trailing sliders beyond the declared length are ignored).
   A new pack content is decoded only when it is unchanged across two consecutive
   checks (second process call; 2 x 256 frames in frame mode), so a half-written
   pack (the loader writes while the audio thread reads) is not decoded.
@@ -266,6 +268,15 @@ Known limits:
   of filter.
 - The Release knob does nothing in dual / auto / program release modes when the
   model's release_ms is about 0.
+- Release law (format v2): in single and program modes a model may carry a linear
+  release rate `release_lin_db_s` (dB/s) next to the exponential tau; the core
+  applies both (exponential step, then minus rate/sr, clamped at the target, only
+  after hold). The Release knob scales the model's `release_ms` family by
+  `knob / release_ms`: tau scales by s and the linear rate by 1/s, so the whole
+  release stretches in time. Dual / auto ignore the linear rate. Fitted
+  linear-dominant models can have release_ms ~72000 ms, hence the knob range up
+  to 1,000,000 ms (centre 300 ms). The Release default in the .node.json is the
+  model's release_ms, not clamped to 10000.
 - Audio channels are capped at 2 (channels 2 and up pass through).
 - `processFrame` works (1-sample blocks) but is slow; use block processing.
 - Parameters are written from the message thread without a lock, like the other

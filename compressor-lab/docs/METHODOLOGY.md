@@ -264,6 +264,27 @@ smoothed; the BUSTERse captures also select `single`, because their decay is
 close to one exponential once the capture host bug is removed. The auto mode
 remains available for units that show a clear burst-length dependence.
 
+### Release shape: exponential, linear or mixed in dB
+
+`single` and `program` release take an optional linear term,
+`release_lin_db_s` (dB per second, default 0):
+
+```
+gr = c * gr + (1 - c) * target - release_lin_db_s / sample_rate;  gr = max(gr, target)
+```
+
+with `c` the usual one-pole coefficient (`release_ms`, or the programme table
+tau). In continuous time `dGR/dt = -(r_lin + (GR - target) / tau)`: `r_lin = 0`
+is the classic exponential in dB (t90/t50 = 3.32); a very large `release_ms`
+(up to 1e6 ms) is a release that is linear in dB, a constant dB/s at every
+depth (t90/t50 = 1.80), as measured on LALA; values in between give the mix
+seen on BUSTERse, whose release gets faster in dB/s at depth. With
+`release_lin_db_s = 0` the output is bit-identical to the model without the
+term. `dual` and `auto` mode ignore it (a dual/auto model with a zero fast or
+slow time falls back to single and applies it). The term is fitted from a dynamics
+probe by `complens fit-release` (see `DYNAMICS_PROBE.md`, "Fitting the release
+shape"), not by the main-probe release test, which only measures one depth.
+
 ## 7. Sidechain filtering
 
 Ten octave-spaced tones from 40 Hz to 16 kHz are played at -9 dBFS RMS. The

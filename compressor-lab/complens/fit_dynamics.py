@@ -123,6 +123,7 @@ def simulate_dynamics(levels_db: list[float], p: CompressorParams,
     attack = max(float(p.attack_ms) * 0.001, 1e-7)
     a = math.exp(-dt / attack)
     rel = math.exp(-dt / max(float(p.release_ms) * 0.001, 1e-7))
+    rel_lin = max(0.0, float(p.release_lin_db_s)) * dt   # dB per control step (single mode)
     af = math.exp(-dt / max(float(p.release_fast_ms) * 0.001, 1e-7))
     aslow = math.exp(-dt / max(float(p.release_slow_ms) * 0.001, 1e-7))
     am = math.exp(-dt / max(float(p.release_memory_ms) * 0.001, 1e-7))
@@ -170,6 +171,10 @@ def simulate_dynamics(levels_db: list[float], p: CompressorParams,
                 gr = a * gr + (1.0 - a) * tgt
             else:
                 gr = rel * gr + (1.0 - rel) * tgt
+                if rel_lin > 0.0:
+                    gr -= rel_lin
+                    if gr < tgt:
+                        gr = tgt
         out[i] = gr
     return out
 
@@ -195,6 +200,7 @@ def _objective(params: CompressorParams, targets: list[dict[str, Any]],
 _BOUNDS = {
     "attack_ms": (0.01, 1000.0),
     "release_ms": (1.0, 20000.0),
+    "release_lin_db_s": (0.0, 2000.0),
     "release_fast_ms": (1.0, 20000.0),
     "release_slow_ms": (1.0, 30000.0),
     "release_memory_ms": (1.0, 30000.0),
@@ -209,6 +215,8 @@ def _search_time(params: CompressorParams, field: str, targets: list[dict[str, A
     if current <= 0.0:
         return current, best
     lo, hi = _BOUNDS.get(field, (1e-6, 1e9))
+    if field == "release_ms" and params.release_lin_db_s > 0.0:
+        hi = 1.0e6      # tau -> large is the linear-in-dB limit of the combined law
 
     def trial(factor: float) -> tuple[float, float]:
         candidate = min(max(current * factor, lo), hi)
@@ -312,6 +320,8 @@ def fit_dynamic_model(cap, params: CompressorParams,
     # Only refine parameters the measurement can actually resolve. A very
     # fast attack (FET) is below the control-rate resolution of this stage.
     fields = ["attack_ms", "release_ms"]
+    if p.release_lin_db_s > 0.0 and p.release_mode in ("single", "program"):
+        fields.append("release_lin_db_s")
     if p.release_mode in ("dual", "auto") and p.release_fast_ms > 0 and p.release_slow_ms > 0:
         fields = ["attack_ms", "release_fast_ms", "release_slow_ms"]
         if p.release_mode == "auto":

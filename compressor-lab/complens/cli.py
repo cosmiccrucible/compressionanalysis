@@ -17,6 +17,8 @@ from .model import CompressorParams, UniversalCompressor, load_params, save_para
 from .node_format import write_node_json
 from .profiles import profile_names
 from .report import write_report
+from .dynamics import analyze_dynamics, save_dynamics
+from .dynamics_probe import DynamicsConfig, load_model as load_dynamics_model, write_dynamics_probe
 from .signals import ProbeConfig, write_probe
 
 
@@ -65,6 +67,93 @@ def cmd_probe(args: argparse.Namespace) -> int:
           f"{cfg.sample_rate} Hz, {cfg.channels} ch")
     print("Render probe.wav through the compressor at the same sample rate, "
           "then run: complens analyze probe.wav processed.wav")
+    return 0
+
+
+def cmd_probe_dynamics(args: argparse.Namespace) -> int:
+    kw = dict(sample_rate=args.sr, channels=args.channels, seed=args.seed,
+              pilot_db=args.pilot_db, rest_s=args.rest, ref_tail_s=args.ref_tail,
+              tail_s=max(15.0, args.tail), model_path=args.model)
+    cfg = DynamicsConfig.reduced_preset(**kw) if args.quick else DynamicsConfig.full(**kw)
+    params = load_dynamics_model(args.model) if args.model else None
+    try:
+        wav, manifest_path, manifest = write_dynamics_probe(args.out, cfg, params,
+                                                            bit_depth=args.bit_depth)
+    except ValueError as exc:
+        print(f"error: {exc}")
+        return 2
+    print(f"wrote {wav}")
+    print(f"wrote {manifest_path}")
+    print(f"mode {manifest['mode']}: duration {manifest['duration']:.1f} s "
+          f"({manifest['duration'] / 60.0:.1f} min), {cfg.sample_rate} Hz, {cfg.channels} ch, "
+          f"{len(manifest['segments'])} segments")
+    for row in manifest["levels"]:
+        ach = row["depth_achieved_db"]
+        print(f"  depth {row['nominal_depth_db']:g} dB -> input {row['level_db']:.2f} dBFS RMS"
+              + (f" (achieved {ach:.2f} dB)" if ach is not None else " (depth unknown, fixed level)"))
+    for w in manifest["warnings"]:
+        print(f"warning: {w}")
+    print("Render probe.wav through the compressor at the same sample rate, then run: "
+          "complens analyze-dynamics probe.wav processed.wav --out DIR")
+    return 0
+
+
+def cmd_analyze_dynamics(args: argparse.Namespace) -> int:
+    try:
+        result = analyze_dynamics(args.probe, args.processed, args.manifest, g0_mode=args.g0_mode,
+                                  channel=args.channel)
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    manifest_path = args.manifest or Path(args.probe).with_name("dynamics.json")
+    out = args.out or str(Path(args.processed).parent / "dynamics_analysis")
+    jp, rp = save_dynamics(result, out, manifest_path)
+    print(f"wrote {jp}")
+    print(f"wrote {rp}")
+    for w in result["warnings"]:
+        print(f"warning: {w}")
+    fp = result["fingerprints"]
+    print(f"cells {len(result['cells'])}; incomplete recovery: "
+          f"{len(fp['incomplete_recovery'])}; memory flags: {len(fp['memory_flags'])}")
+    return 0
+
+
+def _load_model_arg(path: str) -> CompressorParams:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("kind") == "complens_analysis":
+        return model_from_analysis(data)
+    if "model" in data:
+        return CompressorParams.from_dict(data["model"])
+    return CompressorParams.from_dict(data)
+
+
+def cmd_fit_release(args: argparse.Namespace) -> int:
+    from .release_shape import fit_release_shape, params_for_form
+    result = json.loads(Path(args.dynamics).read_text(encoding="utf-8"))
+    if result.get("kind") != "complens_dynamics_analysis":
+        print(f"error: {args.dynamics}: not a dynamics analysis result", file=sys.stderr)
+        return 2
+    params = _load_model_arg(args.model)
+    try:
+        new, report = fit_release_shape(result, params, fit_hold=args.fit_hold)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.form != "combined":
+        new = params_for_form(params, report, args.form)
+    save_params(new, args.out)
+    print(f"wrote {args.out}")
+    if args.report:
+        Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.report).write_text(report["markdown"], encoding="utf-8")
+        print(f"wrote {args.report}")
+    f = report["forms"][args.form]
+    print(f"  {args.form}: release_ms {f['release_ms']:.1f}, release_lin_db_s "
+          f"{f['release_lin_db_s']:.2f}, hold_ms {f['hold_ms']:.1f}, RMSE {f['rmse_db']:.3f} dB")
+    for fl in f["flags"]:
+        print(f"warning: {fl}")
+    if report["depth_trend"]:
+        print(f"warning: {report['depth_trend']}")
     return 0
 
 
@@ -196,6 +285,52 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --export: also write the runtime-node <name>.node.json")
     a.add_argument("--name", default="universal_compressor")
     a.set_defaults(func=cmd_analyze)
+
+    pd = sub.add_parser("probe-dynamics",
+                        help="generate the dynamics (programme-dependent release) probe")
+    pd.add_argument("--out", required=True)
+    pd.add_argument("--model", default=None,
+                    help="model.json / analysis.json: target input levels per GR depth")
+    pd.add_argument("--sr", type=int, default=48000)
+    pd.add_argument("--channels", type=int, default=2, choices=(1, 2))
+    pd.add_argument("--bit-depth", type=int, default=32, choices=(16, 24, 32))
+    pd.add_argument("--seed", type=int, default=20261102)
+    pd.add_argument("--quick", action="store_true", help="reduced matrix (2 depths x 5 durations)")
+    pd.add_argument("--tail", type=float, default=15.0, help="tail T after each burst; at least 15 s")
+    pd.add_argument("--rest", type=float, default=8.0, help="pilot rest before each reference burst")
+    pd.add_argument("--ref-tail", type=float, default=None,
+                    help="pilot tail after the reference burst (default: the full tail T, so the "
+                         "tail doubles as the rest before the main burst; a shorter value "
+                         "shortens the probe but the main burst may start from a charged slow state)")
+    pd.add_argument("--pilot-db", type=float, default=-45.0, help="pilot level, sine RMS dBFS")
+    pd.set_defaults(func=cmd_probe_dynamics)
+
+    ad = sub.add_parser("analyze-dynamics", help="analyse a rendered dynamics probe")
+    ad.add_argument("probe")
+    ad.add_argument("processed")
+    ad.add_argument("--manifest", default=None, help="default: dynamics.json next to the probe")
+    ad.add_argument("--out", default=None)
+    ad.add_argument("--g0-mode", default="tail", choices=("tail", "after2s"),
+                    help="rested-gain estimate: last 3 s of the rest (default) or all of it "
+                         "after the first 2 s")
+    ad.add_argument("--channel", type=int, default=0,
+                    help="channel to analyse (default 0 = left/first). Only one channel is "
+                         "analysed; a warning is printed if the other channel differs from it "
+                         "by more than 0.5 dB RMS over the matrix cells")
+    ad.set_defaults(func=cmd_analyze_dynamics)
+
+    fr = sub.add_parser("fit-release",
+                        help="fit the release shape (exponential / linear / mixed in dB) "
+                             "from a dynamics analysis")
+    fr.add_argument("dynamics", help="dynamics_results.json from analyze-dynamics")
+    fr.add_argument("--model", required=True, help="model.json to start from")
+    fr.add_argument("--out", required=True, help="fitted model.json to write")
+    fr.add_argument("--report", default=None, help="markdown report to write")
+    fr.add_argument("--no-fit-hold", dest="fit_hold", action="store_false",
+                    help="keep the input hold_ms instead of fitting it (0..100 ms, fitted by default)")
+    fr.add_argument("--form", default="combined", choices=("combined", "exponential", "linear"),
+                    help="which fitted form to write (default combined)")
+    fr.set_defaults(func=cmd_fit_release)
 
     r = sub.add_parser("render", help="render a fitted model over a WAV file")
     r.add_argument("model")

@@ -1,8 +1,8 @@
 // CompLensCore.h - portable runtime compressor core for CompLens models.
 //
 // C++17, no JUCE, no allocation after construction, ASCII only.
-// Loads a CompLens model from a flat float array (format version 1, written by
-// complens/node_format.py) and reproduces complens/model.py
+// Loads a CompLens model from a flat float array (format version 2, or the older
+// version 1 which has no extension block; written by complens/node_format.py) and reproduces complens/model.py
 // UniversalCompressor.process() / _process_fast().
 //
 // Namespace complens::runtime so it can coexist with the generated
@@ -37,7 +37,8 @@ namespace runtime
 namespace format
 {
 constexpr float kMagic = 7031.0f;
-constexpr int kVersion = 1;
+constexpr int kVersion = 2;
+constexpr int kVersion1 = 1;
 constexpr int kHeader = 3;
 
 // Order must match SCALARS in complens/node_format.py.
@@ -85,7 +86,12 @@ constexpr int kCurveOffset = kHeader + kScalarCount;
 constexpr int kTauOffset = kCurveOffset + 1 + 2 * kCurvePoints;
 constexpr int kFilterOffset = kTauOffset + 1 + 2 * kTauPoints;
 constexpr int kTableOffset = kFilterOffset + 1 + 4 * kFilterSlots;
-constexpr int kLength = kTableOffset + 2 + kTableValues;
+constexpr int kLengthV1 = kTableOffset + 2 + kTableValues; // 335, end of version 1
+// Version 2 extension block: [extCount, release_lin_db_s]; future fields append
+// to it and bump the version.
+constexpr int kExtOffset = kLengthV1;
+constexpr int kExtCount = 1;
+constexpr int kLength = kExtOffset + 1 + kExtCount;         // 337, version 2
 } // namespace format
 
 // Enum values stored in the model array.
@@ -121,6 +127,7 @@ struct Model
     double detectorReleaseMs = 5.0;
     double attackMs = 10.0;
     double releaseMs = 100.0;
+    double releaseLinDbS = 0.0; // linear release rate in dB/s (single/program), 0 = off
     double releaseFastMs = 0.0;
     double releaseSlowMs = 0.0;
     double releaseFastFraction = 0.5;
@@ -157,18 +164,28 @@ struct Model
     double table[format::kTableValues] = {};
 };
 
-// Validate and decode a version 1 array. Returns false (out untouched) on a
-// wrong magic, unknown version, short array, bad counts/enums or non-finite value.
+// Validate and decode a version 1 (335) or version 2 (337) array. Returns false
+// (out untouched) on a wrong magic, unknown version, a declared length that does
+// not belong to the version, a short array, bad counts/enums, a bad extension
+// block (extCount < 1, negative or non-finite release_lin_db_s) or a non-finite
+// value. Trailing floats beyond the declared length are ignored.
 inline bool decodeModel(const float* d, int n, Model& out)
 {
     using namespace format;
     if (d == nullptr || n < kHeader)
         return false;
-    if (d[0] != kMagic || d[1] != static_cast<float>(kVersion))
+    if (d[0] != kMagic)
         return false;
-    if (!(d[2] == static_cast<float>(kLength)) || n < kLength)
+    int length;
+    if (d[1] == static_cast<float>(kVersion))
+        length = kLength;
+    else if (d[1] == static_cast<float>(kVersion1))
+        length = kLengthV1;
+    else
         return false;
-    for (int i = 0; i < kLength; ++i)
+    if (!(d[2] == static_cast<float>(length)) || n < length)
+        return false;
+    for (int i = 0; i < length; ++i)
         if (!std::isfinite(d[i]))
             return false;
 
@@ -190,7 +207,18 @@ inline bool decodeModel(const float* d, int n, Model& out)
         if (!isInt(d[kFilterOffset + 1 + 4 * i], 0, 4))
             return false;
 
+    double linDbS = 0.0;
+    if (length == kLength)
+    {
+        if (!(d[kExtOffset] >= 1.0f) || d[kExtOffset] != std::floor(d[kExtOffset]))
+            return false;
+        if (!(d[kExtOffset + 1] >= 0.0f))
+            return false;
+        linDbS = d[kExtOffset + 1];
+    }
+
     Model m;
+    m.releaseLinDbS = linDbS;
     m.topology = static_cast<int>(s[kTopology]);
     m.detector = static_cast<int>(s[kDetector]);
     m.releaseMode = static_cast<int>(s[kReleaseMode]);
@@ -321,7 +349,9 @@ public:
     // Release scales the model's release family. In single mode it is the
     // release time itself. In dual/auto it scales fast/slow, in program mode
     // the tau table, by releaseMs / model release (the generated header scales
-    // dual the same way). At the model default the scale is exactly 1.
+    // dual the same way). In single/program mode the linear release rate of the
+    // model (release_lin_db_s) is divided by the same scale, so the whole
+    // release stretches in time. At the model default the scale is exactly 1.
     void setReleaseMs(float v) { releaseMs_ = std::max(0.1, static_cast<double>(v)); updateTimeCoefficients(); }
     void setMakeupDb(float v) { makeupDb_ = v; updateGain(); }
     void setMix(float v) { mix_ = std::min(std::max(static_cast<double>(v), 0.0), 1.0); }
@@ -370,6 +400,7 @@ public:
         const double attack = attackCoeff_;
         const double oneMinusAttack = 1.0 - attack;
         const double release = releaseCoeff_;
+        const double relLinStep = relLinStep_;
         const double relFast = relFastCoeff_;
         const double relSlow = relSlowCoeff_;
         const double relMem = relMemCoeff_;
@@ -518,6 +549,12 @@ public:
                         if (useProgram)
                             rc = std::exp(-1.0 / std::max(releaseTauMs(cs.gr) * 0.001 * sampleRate_, 1.0));
                         cs.gr = rc * cs.gr + (1.0 - rc) * t;
+                        if (relLinStep > 0.0)
+                        {
+                            cs.gr -= relLinStep;
+                            if (cs.gr < t)
+                                cs.gr = t;
+                        }
                     }
                 }
 
@@ -603,6 +640,10 @@ private:
         relScale_ = m.releaseMs > 1.0e-9 ? releaseMs_ / m.releaseMs : 1.0;
         attackCoeff_ = coeffFor(attackMs_);
         releaseCoeff_ = coeffFor(releaseMs_);
+        // Linear release rate per sample (dB). The Release knob stretches the
+        // whole release in time: tau scales by relScale_, the rate by 1/relScale_.
+        relLinStep_ = (m.releaseLinDbS > 0.0 && relScale_ > 0.0)
+                          ? m.releaseLinDbS / (sampleRate_ * relScale_) : 0.0;
         relFastCoeff_ = coeffFor(m.releaseFastMs * relScale_);
         relSlowCoeff_ = coeffFor(m.releaseSlowMs * relScale_);
         relMemCoeff_ = coeffFor(m.releaseMemoryMs);
@@ -835,7 +876,7 @@ private:
 
     // derived
     double inputGain_ = 1.0, relScale_ = 1.0;
-    double attackCoeff_ = 0.99, releaseCoeff_ = 0.999;
+    double attackCoeff_ = 0.99, releaseCoeff_ = 0.999, relLinStep_ = 0.0;
     double relFastCoeff_ = 0.99, relSlowCoeff_ = 0.999, relMemCoeff_ = 0.999;
     double fastFraction_ = 0.5, autoDepth_ = 0.0, autoCurve_ = 1.0;
     double rmsAlpha_ = 0.99, peakRelease_ = 0.99, holdSamples_ = 0.0;

@@ -42,6 +42,20 @@ class AudioTests(unittest.TestCase):
             a = estimate_delay(x, y, sr, max_delay_s=0.5)
             self.assertAlmostEqual(a.delay_samples, delay, delta=1.0)
 
+    def test_delay_estimation_with_start_offset(self):
+        # Regression: a search window starting at start_s > 0 used to add the
+        # window offset instead of subtracting it.
+        sr = 48000
+        rng = np.random.default_rng(5)
+        x = rng.standard_normal(sr * 8)
+        for delay in (0.0, 37.0, -25.0, 480.0):
+            y = shift_signal(x, delay)
+            for start_s in (2.0, 5.0):
+                a = estimate_delay(x, y, sr, max_delay_s=0.1, search_s=1.0,
+                                   start_s=start_s)
+                self.assertAlmostEqual(a.delay_samples, delay, delta=1.0)
+                self.assertGreater(a.confidence, 0.9)
+
 
 class ProbeTests(unittest.TestCase):
     def test_mono_probe_has_no_stereo_segments(self):

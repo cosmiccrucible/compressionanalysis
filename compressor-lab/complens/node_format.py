@@ -1,4 +1,4 @@
-"""Flat float-array model format for the CompLens runtime node (version 1).
+"""Flat float-array model format for the CompLens runtime node (version 2).
 
 Layout (all float32 values, see docs/hise-node-design.md):
 
@@ -9,7 +9,12 @@ Layout (all float32 values, see docs/hise-node-design.md):
     then  curve           count, 64 x (overDb, grDb)
     then  release taus    count, 16 x (grDb, tauMs)
     then  sc filters      count, 2 x (kind, freqHz, q, gainDb)
-    then  output table    count, range, 129 values
+    then  output table    count, range, 129 values   (end of version 1, 335 floats)
+    then  extension block extCount, release_lin_db_s  (version 2, 337 floats)
+
+Version 2 = version 1 unchanged + the extension block. The encoder always
+writes version 2; the decoder also accepts version 1 (release_lin_db_s = 0).
+Future fields are appended to the extension block and bump the version.
 
 hise/ThirdParty/src/CompLensCore.h mirrors this layout (enum Scalar and the
 offsets in namespace format). tests/test_node_format.py checks that the
@@ -30,7 +35,8 @@ from .model import CompressorParams
 from .profiles import _v, get_profile
 
 MAGIC = 7031.0
-VERSION = 1
+VERSION = 2
+VERSION_1 = 1
 HEADER = 3
 
 CURVE_POINTS = 64
@@ -86,7 +92,10 @@ CURVE_OFFSET = HEADER + len(SCALARS)
 TAU_OFFSET = CURVE_OFFSET + 1 + 2 * CURVE_POINTS
 FILTER_OFFSET = TAU_OFFSET + 1 + 2 * TAU_POINTS
 TABLE_OFFSET = FILTER_OFFSET + 1 + 4 * FILTER_SLOTS
-LENGTH = TABLE_OFFSET + 2 + TABLE_VALUES
+LENGTH_V1 = TABLE_OFFSET + 2 + TABLE_VALUES   # 335
+EXT_OFFSET = LENGTH_V1
+EXT_COUNT = 1                                  # fields in the version 2 extension
+LENGTH = EXT_OFFSET + 1 + EXT_COUNT            # 337
 
 NODE_PARAMETERS = ("Input", "Threshold", "Ratio", "Knee", "Attack", "Release",
                    "Makeup", "Mix", "Stereo Link", "SC Source", "SC HPF", "SC LPF")
@@ -182,7 +191,7 @@ def _scalar_values(p: CompressorParams) -> dict[str, float]:
 
 
 def encode(p: CompressorParams, legacy_curve: bool = False) -> list[float]:
-    """Flatten a model to the version 1 float array (float32-exact values).
+    """Flatten a model to the version 2 float array (float32-exact values).
 
     legacy_curve=True uses export._clean_curve(p.curve, 64) exactly as the
     generated C++ header does (drops the sub-threshold part of the curve).
@@ -234,6 +243,9 @@ def encode(p: CompressorParams, legacy_curve: bool = False) -> list[float]:
     for i in range(TABLE_VALUES):
         data.append(_fin(table[i]) if i < len(table) else 0.0)
 
+    data.append(float(EXT_COUNT))
+    data.append(max(0.0, _fin(p.release_lin_db_s)))
+
     assert len(data) == LENGTH, (len(data), LENGTH)
     return [_f32(v) for v in data]
 
@@ -244,11 +256,25 @@ def decode(data: list[float]) -> dict[str, Any]:
         raise ValueError("array too short")
     if data[0] != MAGIC:
         raise ValueError("bad magic")
-    if data[1] != float(VERSION):
+    if data[1] == float(VERSION):
+        length = LENGTH
+    elif data[1] == float(VERSION_1):
+        length = LENGTH_V1
+    else:
         raise ValueError("unknown version")
-    if int(data[2]) != LENGTH or len(data) < LENGTH:
+    if int(data[2]) != length or len(data) < length:
         raise ValueError("bad length")
+    if not all(math.isfinite(float(v)) for v in data[:length]):
+        raise ValueError("non-finite value")
     out: dict[str, Any] = {"version": int(data[1]), "length": int(data[2])}
+    lin = 0.0
+    if length == LENGTH:
+        if data[EXT_OFFSET] < 1.0 or data[EXT_OFFSET] != math.floor(data[EXT_OFFSET]):
+            raise ValueError("bad extension count")
+        lin = float(data[EXT_OFFSET + 1])
+        if not math.isfinite(lin) or lin < 0.0:
+            raise ValueError("bad release_lin_db_s")
+    out["release_lin_db_s"] = lin
     scalars = {name: data[HEADER + i] for i, name in enumerate(SCALARS)}
     out["scalars"] = scalars
     enums = {"topology": TOPOLOGY, "detector": DETECTOR, "release_mode": RELEASE_MODE,

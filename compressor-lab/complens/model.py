@@ -113,6 +113,7 @@ class CompressorParams:
     detector_release_ms: float = 5.0        # peak-hold smoothing (peak mode only)
     attack_ms: float = 10.0
     release_ms: float = 100.0
+    release_lin_db_s: float = 0.0          # linear-in-dB release rate (single/program modes), 0 = off
     release_mode: str = "single"           # single | program | dual | auto
     release_taus_ms: list[list[float]] = field(default_factory=list)  # [[gr_db, tau_ms], ...]
     release_fast_ms: float = 0.0
@@ -252,6 +253,8 @@ class UniversalCompressor:
             self.release_coeff = math.exp(-1.0 / max(p.release_ms * 0.001 * self.sr, 1.0))
         else:
             self.release_coeff = math.exp(-1.0 / max(p.release_ms * 0.001 * self.sr, 1.0))
+        # Linear release rate per sample (dB). Single and program modes only.
+        self.release_lin_step = max(0.0, float(p.release_lin_db_s)) / self.sr
         self.release_fast_coeff = math.exp(-1.0 / max(p.release_fast_ms * 0.001 * self.sr, 1.0))
         self.release_slow_coeff = math.exp(-1.0 / max(p.release_slow_ms * 0.001 * self.sr, 1.0))
         self.release_memory_coeff = math.exp(-1.0 / max(p.release_memory_ms * 0.001 * self.sr, 1.0))
@@ -377,6 +380,7 @@ class UniversalCompressor:
         attack = self.attack_coeff
         one_minus_attack = 1.0 - attack
         release = self.release_coeff
+        rel_lin = self.release_lin_step
         rel_fast = self.release_fast_coeff
         rel_slow = self.release_slow_coeff
         rel_mem = self.release_memory_coeff
@@ -540,6 +544,10 @@ class UniversalCompressor:
                         tau = self._release_tau_ms(gr0)
                         rc = math.exp(-1.0 / max(tau * 0.001 * self.sr, 1.0))
                     gr0 = rc * gr0 + (1.0 - rc) * tgt0
+                    if rel_lin > 0.0:
+                        gr0 -= rel_lin
+                        if gr0 < tgt0:
+                            gr0 = tgt0
                 if ch > 1:
                     if tgt1 > gr1:
                         gr1 = attack * gr1 + one_minus_attack * tgt1
@@ -552,6 +560,10 @@ class UniversalCompressor:
                             tau = self._release_tau_ms(gr1)
                             rc = math.exp(-1.0 / max(tau * 0.001 * self.sr, 1.0))
                         gr1 = rc * gr1 + (1.0 - rc) * tgt1
+                        if rel_lin > 0.0:
+                            gr1 -= rel_lin
+                            if gr1 < tgt1:
+                                gr1 = tgt1
 
             # gain cell and output
             gc0 = 10.0 ** (-gr0 * 0.05)
@@ -700,6 +712,10 @@ class UniversalCompressor:
                     else:
                         a = self._release_coeff_for(self.gr[c])
                         self.gr[c] = a * self.gr[c] + (1.0 - a) * tgt
+                        if self.release_lin_step > 0.0:
+                            self.gr[c] -= self.release_lin_step
+                            if self.gr[c] < tgt:
+                                self.gr[c] = tgt
 
                 g_cell = db_to_lin(-self.gr[c])
                 g_out = db_to_lin(-self.gr[c] + p.makeup_db + p.output_gain_db

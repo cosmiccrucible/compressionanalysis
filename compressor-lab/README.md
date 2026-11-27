@@ -315,6 +315,16 @@ reports the distortion but does not double-apply it. For a rigorous separation,
 record a second pass with the compressor bypassed or at minimum gain reduction
 and add it as a reference capture (see `docs/METHODOLOGY.md`).
 
+## Dynamics probe (programme-dependent release)
+
+A second, separate probe measures how release depends on burst depth, burst
+duration and earlier activity (SSL-style Auto, opto memory). `complens
+probe-dynamics --out DIR [--model model.json] [--quick]` writes `probe.wav` and
+`dynamics.json`; `complens analyze-dynamics probe.wav processed.wav --out DIR`
+extracts per-segment gain-reduction envelopes, recovery times and descriptive
+release fingerprints. It takes about 21.8 min (full) or 10.7 min (`--quick`) and
+fits no model. See [docs/DYNAMICS_PROBE.md](docs/DYNAMICS_PROBE.md).
+
 ## Multi-setting captures
 
 A single capture describes one front-panel setting. To characterise a ratio

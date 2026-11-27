@@ -33,8 +33,11 @@
 namespace CompLens
 {
 	const var FORMAT = "complens-node";
-	const var VERSION = 1;
-	const var MODEL_LENGTH = 335;
+	// Version 1 = 335 floats, version 2 = 337 floats (adds the release extension block).
+	const var VERSION_1 = 1;
+	const var VERSION_2 = 2;
+	const var MODEL_LENGTH_V1 = 335;
+	const var MODEL_LENGTH_V2 = 337;
 
 	// Same names and order as the node (complens/node_format.py NODE_PARAMETERS).
 	const var PARAMETER_NAMES = ["Input", "Threshold", "Ratio", "Knee", "Attack", "Release",
@@ -200,17 +203,19 @@ namespace CompLens
 			return false;
 		}
 
-		if (doc.version != VERSION)
+		if (doc.version != VERSION_1 && doc.version != VERSION_2)
 		{
-			Console.print("CompLens: unsupported version " + doc.version + " (expected " + VERSION + ")");
+			Console.print("CompLens: unsupported version " + doc.version + " (expected " + VERSION_1 + " or " + VERSION_2 + ")");
 			return false;
 		}
 
 		var data = doc.data;
+		var expectedLength = doc.version == VERSION_2 ? MODEL_LENGTH_V2 : MODEL_LENGTH_V1;
 
-		if (!isDefined(data) || data.length != MODEL_LENGTH)
+		if (!isDefined(data) || data.length != expectedLength)
 		{
-			Console.print("CompLens: the data array must have " + MODEL_LENGTH + " values");
+			Console.print("CompLens: the data array of a version " + doc.version + " file must have " +
+			              expectedLength + " values");
 			return false;
 		}
 

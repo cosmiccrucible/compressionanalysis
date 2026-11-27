@@ -30,7 +30,7 @@ compressor-lab/tests/node_parity/    C++ harness + Python comparison
 Plugin projects copy `hise/ThirdParty/*` into `DspNetworks/ThirdParty/` (pinned
 copy, like the NamA2 nodes).
 
-## Flat model format, version 1
+## Flat model format, version 2 (version 1 still loads)
 
 A `float32` array; HiseScript puts it into the node's SliderPack. SliderPack
 values are not clamped to the slider range (`SliderPackData::setFromFloatArray`
@@ -40,27 +40,40 @@ only sanitises NaN/inf), but the pack must be resized first
 | Offset | Content |
 |---|---|
 | 0 | magic `7031.0` |
-| 1 | format version `1.0` |
+| 1 | format version `2.0` (`1.0` for the older layout) |
 | 2 | total length N (floats) |
 | 3.. | scalar block, fixed order, defined once in `node_format.py` (`SCALARS`) |
 | then | curve: count, then 64 x (overDb, grDb) |
 | then | release taus: count, then 16 x (grDb, tauMs) |
 | then | sidechain filters: count, then 2 x (kind, freqHz, q, gainDb) |
 | then | output table: count, range, then 129 values |
+| 335 | extension block (version 2 only): `extCount` (`1.0`), `release_lin_db_s` |
+
+Version 1 is offsets 0 .. 334 (335 floats, declared length 335). Version 2 is the
+version 1 layout unchanged plus the extension block appended at the end:
+`[extCount, release_lin_db_s]` with `extCount = 1` (declared length 337, magic
+7031). `release_lin_db_s` is the linear release rate in dB/s used by the single and
+program release modes (`model.py`: after the exponential release step,
+`gr -= rate / sr`, clamped at the target, only after hold; dual / auto ignore it).
+Compatibility rule: the encoder always writes version 2. The decoder accepts
+version 1 (335 floats, `release_lin_db_s = 0`) and version 2 (337 floats), and
+rejects any other version, a declared length that does not match the version,
+`extCount < 1`, and a negative or non-finite `release_lin_db_s`. Floats beyond
+the declared length are ignored. A future field is appended to the extension block
+and bumps the version; older versions must keep loading.
 
 Enums are stored as floats (topology 0 FF / 1 FB, detector 0 peak / 1 RMS,
 stereo link 0 max / 1 mean / 2 sum / 3 independent, release mode, output
 stage, sidechain source 0 input / 1 output / 2 external). The decoder rejects
 a wrong magic, an unknown version or a short array and keeps the previous model.
-New fields are appended in a new version; version 1 arrays must keep loading.
 
 The `.node.json` file written by `complens export --node`:
 
 ```json
 {
-  "format": "complens-node", "version": 1,
+  "format": "complens-node", "version": 2,
   "name": "...", "profile": "clone",
-  "data": [7031.0, 1.0, ...],
+  "data": [7031.0, 2.0, ...],
   "parameters": { "Threshold": -31.99, "Ratio": 4.15, ... }
 }
 ```

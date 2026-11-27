@@ -1,11 +1,11 @@
 // CompLensComp.h - scriptnode third-party node: CompLens runtime compressor.
 //
 // Wraps complens::runtime::Compressor (src/CompLensCore.h). The model is a flat
-// float array (CompLens node format version 1, 335 floats) that lives in the
-// node's SliderPack; load a *.node.json into it with hise/Scripts/complens_loader.js.
+// float array (CompLens node format version 2, 337 floats; version 1, 335
+// floats, is still accepted) that lives in the node's SliderPack; load a *.node.json into it with hise/Scripts/complens_loader.js.
 //
 // Data slots (declare them in the node editor / network):
-//   SliderPack 0    the model (335 floats)
+//   SliderPack 0    the model (337 floats, or 335 for a version 1 model)
 //   DisplayBuffer 0 gain-reduction meter: linear block minimum gain, 1.0 = none
 //                   (designer meterData entry "Gain reduction - slot N")
 //
@@ -63,7 +63,10 @@ template <int NV> struct CompLensComp : public data::base
     // The modulation output is the gain itself (0..1), so it is normalised.
     static constexpr bool isNormalisedModulation() { return true; };
 
-    static constexpr int kModelLength = complens::runtime::format::kLength; // 335
+    // Longest supported format (version 2). The actual length is taken from the
+    // pack header (declared length 335 or 337); trailing sliders are ignored.
+    static constexpr int kModelLength = complens::runtime::format::kLength;     // 337
+    static constexpr int kModelLengthV1 = complens::runtime::format::kLengthV1; // 335
 
     enum Parameters
     {
@@ -246,9 +249,12 @@ template <int NV> struct CompLensComp : public data::base
             data.add(std::move(p));
         }
         {
-            parameter::data p("Release", { 1.0, 10000.0 });
+            // 1 ms .. 1000 s. The range reaches 1e6 ms so fitted linear-dominant
+            // models (single release, tau ~72 s) are representable; centre 300 ms
+            // keeps the usual 10 .. 2000 ms region usable.
+            parameter::data p("Release", { 1.0, 1000000.0 });
             registerCallback<Release>(p);
-            p.setSkewForCentre(200.0);
+            p.setSkewForCentre(300.0);
             p.setDefaultValue(getDefault(Release));
             data.add(std::move(p));
         }
@@ -374,14 +380,26 @@ private:
 
         if (this->externalData.dataType != ExternalData::DataType::SliderPack
             || this->externalData.data == nullptr
-            || this->externalData.numSamples < kModelLength)
+            || this->externalData.numSamples < kModelLengthV1)
             return;
 
         const float* src = static_cast<const float*>(this->externalData.data);
 
-        const size_t bytes = sizeof(float) * (size_t)kModelLength;
+        // Received length from the header: 335 (version 1) or 337 (version 2).
+        // Anything else is not a model; the core would reject it too.
+        int len = 0;
 
-        if (std::memcmp(src, lastModelData.data(), bytes) == 0)
+        if (src[2] == static_cast<float>(kModelLengthV1))
+            len = kModelLengthV1;
+        else if (src[2] == static_cast<float>(kModelLength))
+            len = kModelLength;
+
+        if (len == 0 || (int)this->externalData.numSamples < len)
+            return;
+
+        const size_t bytes = sizeof(float) * (size_t)len;
+
+        if (len == lastModelLen && std::memcmp(src, lastModelData.data(), bytes) == 0)
         {
             hasPending = false;
             return;
@@ -389,18 +407,21 @@ private:
 
         // Debounce: the script writes the pack under a read lock, so one block
         // can see a half-written model. Load only content that is unchanged
-        // across two consecutive checks.
-        if (!hasPending || std::memcmp(src, pendingModelData.data(), bytes) != 0)
+        // across two consecutive checks (same length and same bytes).
+        if (!hasPending || pendingModelLen != len
+            || std::memcmp(src, pendingModelData.data(), bytes) != 0)
         {
             std::memcpy(pendingModelData.data(), src, bytes);
+            pendingModelLen = len;
             hasPending = true;
             return;
         }
 
         hasPending = false;
         std::memcpy(lastModelData.data(), pendingModelData.data(), bytes);
+        lastModelLen = len;
 
-        if (core.loadModel(lastModelData.data(), kModelLength))
+        if (core.loadModel(lastModelData.data(), len))
         {
             for (int i = 0; i < (int)NumParameters; ++i)
                 if (paramSet[(size_t)i])
@@ -452,6 +473,8 @@ private:
 
     std::array<float, (size_t)complens::runtime::format::kLength> lastModelData = {};
     std::array<float, (size_t)complens::runtime::format::kLength> pendingModelData = {};
+    int lastModelLen = 0;
+    int pendingModelLen = 0;
     bool hasPending = false;
     std::array<double, (size_t)NumParameters> paramValues = {};
     std::array<bool, (size_t)NumParameters> paramSet = {};

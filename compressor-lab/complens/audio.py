@@ -362,13 +362,13 @@ def estimate_delay(reference: np.ndarray, recorded: np.ndarray,
         if abs(den) > 1e-15:
             frac = 0.5 * (y0 - y2) / den
             frac = float(np.clip(frac, -0.5, 0.5))
-    lag = float(lags[k]) + frac + (start - lo)
-    # Normalised correlation at the winning lag.
-    lag_int = int(round(lag))
+    # lags[k] indexes `rec`, which starts at `lo`; ref starts at `start`.
+    # Global delay = (lo + lags[k]) - start.
+    lag = float(lags[k]) + frac - (start - lo)
     confidence = 0.0
     e_ref = float(np.dot(ref, ref))
     # Reconstruct the overlapping recorded segment for a stable normalisation.
-    shift = int(round(lag - (start - lo)))
+    shift = int(round(lag + (start - lo)))
     if 0 <= shift < rec.size:
         seg = rec[shift:shift + ref.size]
         if seg.size == ref.size:

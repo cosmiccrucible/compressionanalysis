@@ -3,7 +3,8 @@
 Builds parity_main.cpp with MSVC into <workspace>/scratch/obj/complens_parity/,
 renders a synthetic programme through the Python UniversalCompressor and the C++
 core (block sizes 512 and 37) for the six validation models plus synthetic
-variants, and prints one row per case.
+variants (including the v2 release law, a version 1 array and the fitted
+release-shape models found under scratch/release_shape), and prints one row per case.
 
 Pass: max abs output error <= 1e-3 and max GR error <= 0.05 dB for both block
 sizes. Exit code 0 only if every case passes.
@@ -35,6 +36,7 @@ TMP = SCRATCH / "complens_parity"
 sys.path.insert(0, str(LAB))
 
 from complens.model import CompressorParams, UniversalCompressor  # noqa: E402
+from complens import node_format  # noqa: E402
 from complens.node_format import encode  # noqa: E402
 
 SR = 48000
@@ -155,7 +157,7 @@ def tanh_table(n: int, drive: float) -> list[float]:
 
 class Case:
     def __init__(self, name, params, channels=2, sidechain=None, cpp_args=(), note="",
-                 cpp_params=None):
+                 cpp_params=None, v1=False):
         self.name = name
         self.params = params            # Python reference model
         self.cpp_params = cpp_params    # model sent to C++ (default: same)
@@ -163,6 +165,26 @@ class Case:
         self.sidechain = sidechain      # number of sidechain channels or None
         self.cpp_args = list(cpp_args)
         self.note = note
+        self.v1 = v1                    # send a version 1 array (no extension block)
+
+
+def to_v1(data: list[float]) -> list[float]:
+    """The version 1 form of a version 2 array: same layout, no extension block."""
+    return [data[0], float(node_format.VERSION_1), float(node_format.LENGTH_V1)]         + data[3:node_format.LENGTH_V1]
+
+
+def fitted_cases() -> list[Case]:
+    """Models fitted by the release-shape work, if present in scratch."""
+    out = []
+    root = SCRATCH / "release_shape"
+    for path in sorted(root.glob("*/model_*.json")):
+        try:
+            p = CompressorParams.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        out.append(Case(f"fit/{path.parent.name}/{path.stem[6:]}", p,
+                        note=f"tau {p.release_ms:.4g} r {p.release_lin_db_s:.4g}"))
+    return out
 
 
 def build_cases(models: dict[str, CompressorParams]) -> list[Case]:
@@ -222,6 +244,41 @@ def build_cases(models: dict[str, CompressorParams]) -> list[Case]:
     cases.append(Case("node setters", mod, cpp_params=bus, cpp_args=[
         "input=3", "threshold=-25", "ratio=6", "knee=10", "attack=5", "release=200",
         "makeup=2", "mix=0.8", "hpf=300", "lpf=8000"], note="setters vs modified model"))
+
+    # Release law (format v2): linear release rate next to the exponential tau.
+    cases += [
+        Case("rel lin lala-like", R(lala, release_mode="single", release_ms=1.0e6,
+                                    release_lin_db_s=4.3), note="tau 1e6 ms, r 4.3"),
+        Case("rel lin bus_auto-like", R(bus, release_mode="single", release_ms=1635.0,
+                                        release_lin_db_s=7.45), note="tau 1635, r 7.45"),
+        Case("rel lin fast + hold", R(bus, release_mode="single", release_ms=105.0,
+                                      release_lin_db_s=138.0, hold_ms=5.0),
+             note="tau 105, r 138, hold 5"),
+        Case("rel lin program", R(lala, release_mode="program", release_taus_ms=taus,
+                                  release_lin_db_s=20.0), note="taus table + r 20"),
+        Case("rel lin dual ignores r", R(bus, release_mode="dual", release_fast_ms=20.0,
+                                         release_slow_ms=600.0, release_fast_fraction=0.4,
+                                         release_lin_db_s=30.0), note="r ignored"),
+    ]
+    # Release knob = 0.5 x model release: tau scales by s, the rate by 1/s.
+    s = 0.5
+    single = R(bus, release_mode="single", release_ms=1635.0, release_lin_db_s=7.45)
+    cases.append(Case("knob 0.5x single", R(single, release_ms=1635.0 * s,
+                                            release_lin_db_s=7.45 / s),
+                      cpp_params=single, cpp_args=[f"release={1635.0 * s}"],
+                      note="tau*s, r/s"))
+    prog = R(lala, release_mode="program", release_ms=900.0, release_taus_ms=taus,
+             release_lin_db_s=20.0)
+    cases.append(Case("knob 0.5x program", R(prog, release_ms=900.0 * s,
+                                             release_taus_ms=[[g, t * s] for g, t in taus],
+                                             release_lin_db_s=20.0 / s),
+                      cpp_params=prog, cpp_args=[f"release={900.0 * s}"],
+                      note="taus*s, r/s"))
+    cases.append(Case("v1 array (r = 0)", R(bus, release_mode="single", release_ms=700.0),
+                      cpp_params=R(bus, release_mode="single", release_ms=700.0,
+                                   release_lin_db_s=9.0), v1=True,
+                      note="extension dropped, r must be 0"))
+    cases += fitted_cases()
     return cases
 
 
@@ -254,7 +311,10 @@ def run_case(exe: Path, case: Case, idx: int) -> dict:
     model_f = stem.with_suffix(".model.f32")
     in_f = stem.with_suffix(".in.f32")
     sc_f = stem.with_suffix(".sc.f32")
-    f32write(model_f, np.asarray(encode(cpp_params), dtype=np.float32))
+    arr = encode(cpp_params)
+    if case.v1:
+        arr = to_v1(arr)
+    f32write(model_f, np.asarray(arr, dtype=np.float32))
     f32write(in_f, x)
     extra = list(case.cpp_args)
     if sc is not None:
@@ -294,7 +354,7 @@ def main() -> int:
     models = load_models()
     cases = [c for c in build_cases(models) if args.k in c.name]
     print()
-    hdr = (f"{'case':26s} {'corr':>10s} {'maxabs512':>10s} {'maxabs37':>10s} "
+    hdr = (f"{'case':34s} {'corr':>10s} {'maxabs512':>10s} {'maxabs37':>10s} "
            f"{'grErr512':>9s} {'grErr37':>9s} {'blkdiff':>8s} {'mgErr':>8s} {'maxGR':>6s}  result")
     print(hdr)
     print("-" * len(hdr))
@@ -307,7 +367,7 @@ def main() -> int:
         failed += 0 if ok else 1
         corr = min(b0["corr"], b1["corr"])
         note = ("  " + case.note) if case.note else ""
-        print(f"{r['name']:26s} {corr:10.7f} {b0['err']:10.2e} {b1['err']:10.2e} "
+        print(f"{r['name']:34s} {corr:10.7f} {b0['err']:10.2e} {b1['err']:10.2e} "
               f"{b0['gerr']:9.2e} {b1['gerr']:9.2e} {r['block_diff']:8.1e} {b0['mgerr']:8.1e} {r['max_gr']:6.1f}  "
               f"{'PASS' if ok else 'FAIL'}{note}")
         sys.stdout.flush()
