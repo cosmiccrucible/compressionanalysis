@@ -1,0 +1,63 @@
+# LA-2A session 2026-11-28: first results
+
+Recording: one mono 24-bit 48 kHz take (`session_take.wav`, 770.7 s, peak
+-3.55 dBFS), split with `complens split-session` into the three files.
+No loopback/chain pass (interface colour is inside the model; acceptable for a
+modern interface). Settings sheet (knob values) not filled in yet.
+
+## Alignment
+
+| file | found at | latency in cut | drift | NCC |
+|---|---|---|---|---|
+| 00_calibration | 4.12 s | 0.25 s + 0.46 samples | +0.01 ppm | 1.00 |
+| 01_main | 42.12 s | 0.25 s + 0.46 samples | -0.00 ppm | 1.00 |
+| 02_dynamics | 338.12 s | 0.25 s + 0.45 samples | +0.00 ppm | 1.00 |
+
+Playback and record shared one clock (no drift); no resampling needed.
+
+## Operating point (lower than planned)
+
+The calibration tone (-18 dBFS) came back at -21.5 dBFS, and the fitted model
+gives about 1.5 dB GR at -18 dBFS, not the planned 10 dB. GR by input level
+(model): -24 dBFS 0.0 dB, -18 dBFS 1.6 dB, -12 dBFS 5.9 dB, -8 dBFS 9.1 dB,
+-4 dBFS 12.3 dB. So Peak Reduction was set lower than intended (or the meter
+was not in GR mode). The main probe still covers 0-12 dB GR; the dynamics probe
+(fixed -24 / -18 dBFS) only reached 0-1.7 dB.
+
+## Main model (`01_main/analysis/`)
+
+Feed-forward, peak detector, threshold -16.8 dB (peak domain), ratio 4.3:1,
+knee 3.5 dB, attack 47 ms (10-90 %), release dual 36 / 463 ms, sidechain
+low-pass. Full-probe validation: correlation 0.968, GR RMSE 0.53 dB (attack
+segment 0.68 dB, release 0.38 dB). HISE export in `01_main/analysis/hise/`.
+
+## The cell has memory (first real evidence)
+
+Main-probe release bursts (-12 dBFS, about 6-7 dB GR):
+
+| burst | GR at end | dominant release tau |
+|---|---|---|
+| 50 ms | 5.8 dB | 36 ms (+ 0.7 dB at 463 ms) |
+| 200 ms | 6.2 dB | 198 ms |
+| 1 s | 6.9 dB | 303 ms |
+| 2 s | 7.2 dB | 402 ms |
+
+Release slows about 11x from a 50 ms to a 2 s burst while depth changes by only
+1.4 dB: duration memory, as in the opto research (Stroe 2018). Attack also
+keeps slowing with burst length (tau 1.4 ms for 5 ms bursts to 39 ms for
+500 ms), and in the dynamics probe GR keeps rising through a 20 s burst
+(1.24 dB after 2 s, 1.74 dB after 20 s at -18 dBFS), with t90 1340 ms after
+20 s vs 530 ms after 2 s. None of the plugins (LALA, BUSTERse) showed this.
+
+The release-shape fit on the dynamics capture (`release_fit.md`) is not
+meaningful at 1-2 dB depth (exponential 265 ms, RMSE 0.16 dB, rate at 0).
+
+## Next
+
+1. Second short session at the same knob settings (or with Peak Reduction
+   re-set and a new main probe): a dynamics probe targeted from this model
+   (`probe-dynamics --model 01_main/analysis/model.json`), so the matrix hits
+   6 and 12 dB GR. 6.7 min + calibration. Record the knob values.
+2. Build the opto-dose release model (history state that stretches release and
+   speeds attack) and fit it to the main-probe release bursts plus the new
+   dynamics capture.

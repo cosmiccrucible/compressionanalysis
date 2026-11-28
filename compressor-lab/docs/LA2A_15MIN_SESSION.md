@@ -38,6 +38,24 @@ after the file ends, so both click pairs are in the recording (the start
 clicks are searched within 4 s, the end clicks within 2 s). All files share the
 same start pattern, so a wrong file is only caught by its missing end clicks.
 
+**Single take.** If the three files were played back to back and recorded as
+one long WAV (any gaps, any order), cut it into the per-file recordings with:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m complens split-session take.wav --session-dir ..\validation_runs\hardware\la2a_15min
+```
+
+It scans the whole take for start-click pairs, checks each against every file's
+end clicks (expected at that file's own distance, within 0.5 s) and assigns each
+file to its best match. It writes `<sub>/recorded.wav` (same bit depth as the
+take, all channels, 0.25 s margin each side, no resampling) and
+`split_report.json`, and prints order, latency, drift and NCC per file. Exit
+code is non-zero if a file is not found (its end clicks missing, say); the other
+files are still cut. Existing `recorded.wav` files are kept unless `--force`.
+The files must have different lengths (the end clicks tell them apart); the
+cuts work with `check-markers` and the analysers unchanged. `--channel N`
+chooses the channel scanned for clicks.
+
 ## Before the slot (does not use LA-2A time)
 
 1. Tubes and cell warm: the unit should be on for 20-30 minutes. Note the room

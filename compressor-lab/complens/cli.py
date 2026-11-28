@@ -195,6 +195,113 @@ def cmd_check_markers(args: argparse.Namespace) -> int:
     return 0
 
 
+def _wav_bit_depth(path) -> int:
+    """Bit depth to write for a cut: the input's PCM depth (16/24), else 32 float."""
+    with open(path, "rb") as fh:
+        head = fh.read(4096)
+    i = head.find(b"fmt ")
+    if i >= 0 and len(head) >= i + 24:
+        tag = int.from_bytes(head[i + 8:i + 10], "little")
+        bits = int.from_bytes(head[i + 22:i + 24], "little")
+        if tag == 1 and bits in (16, 24):
+            return bits
+    return 32
+
+
+def _default_manifest(probe: Path) -> Path:
+    for name in ("probe.json", "dynamics.json", "calibration.json"):
+        f = probe.parent / name
+        if f.exists() and "markers" in json.loads(f.read_text(encoding="utf-8")):
+            return f
+    return probe.with_suffix(".json")
+
+
+def _session_entries(session_dir: Path) -> list[tuple[str, Path, Path]]:
+    found = []
+    for sub, wav, man in (("00_calibration", "calibration.wav", "calibration.json"),
+                          ("01_main", "probe.wav", "probe.json"),
+                          ("02_dynamics", "probe.wav", "dynamics.json")):
+        if (session_dir / sub / wav).exists() and (session_dir / sub / man).exists():
+            found.append((sub, session_dir / sub / wav, session_dir / sub / man))
+    return found
+
+
+def cmd_split_session(args: argparse.Namespace) -> int:
+    from .markers import cut_take, split_session
+    try:
+        entries: list[tuple[str, Path, Path]] = []
+        if args.session_dir:
+            sdir = Path(args.session_dir)
+            entries = _session_entries(sdir)
+            out_root = sdir
+            if not entries:
+                print(f"error: no probe files found in {sdir}", file=sys.stderr)
+                return 2
+        else:
+            if not args.probe or not args.out_dir:
+                print("error: give --session-dir, or --probe (repeatable) with --out-dir",
+                      file=sys.stderr)
+                return 2
+            out_root = Path(args.out_dir)
+            for spec in args.probe:
+                wav, _, man = spec.partition(",")
+                wp = Path(wav)
+                entries.append((wp.parent.name or wp.stem, wp, Path(man) if man else _default_manifest(wp)))
+        names = [e[0] for e in entries]
+        if len(set(names)) != len(names):
+            print("error: probe files must have distinct names (their folder names)", file=sys.stderr)
+            return 2
+        take, sr = read_wav(args.take)
+        manifests = []
+        for name, wav, man in entries:
+            pr, psr = read_wav(wav)
+            if psr != sr:
+                print(f"error: {name}: sample rate {psr} Hz differs from the take ({sr} Hz)",
+                      file=sys.stderr)
+                return 2
+            manifests.append((name, json.loads(Path(man).read_text(encoding="utf-8")), pr.shape[0]))
+        report = split_session(take, manifests, sr, channel=args.channel,
+                               pre_s=args.pre, post_s=args.post)
+        bits = _wav_bit_depth(args.take)
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"take {args.take}: {take.shape[0] / sr:.1f} s, {take.shape[1]} ch, {sr} Hz")
+    print(f"{'file':<16}{'start s':>10}{'latency':>12}{'end lat':>12}{'drift ppm':>11}"
+          f"{'NCC s/e':>12}  cut")
+    rc = 0
+    for f in report["files"]:
+        if not f["found"]:
+            print(f"{f['name']:<16}NOT FOUND (no start pattern with a matching end pair)")
+            rc = 1
+            continue
+        out = out_root / f["name"] / "recorded.wav"
+        f["output"] = str(out)
+        if out.exists() and not args.force:
+            f["written"] = False
+            note = "exists, skipped (--force to overwrite)"
+            rc = 1
+        else:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            write_wav(out, cut_take(take, f), sr, bit_depth=bits)
+            f["written"] = True
+            note = str(out)
+        print(f"{f['name']:<16}{f['start_click'] / sr:>10.3f}{f['latency_samples']:>12.2f}"
+              f"{f['latency_end_samples']:>12.2f}{f['drift_ppm']:>+11.2f}"
+              f"{f['start_ncc']:>7.2f}/{f['end_ncc']:.2f}  {note}")
+    print(f"order in take: {', '.join(report['order']) or '(none)'}")
+    for u in report["unexplained"]:
+        print(f"warning: unexplained start pattern at {u['start_click'] / sr:.3f} s "
+              f"(NCC {u['start_ncc']:.2f}): no probe file's end pair follows it")
+    if report["unassigned"]:
+        print("error: not found: " + ", ".join(report["unassigned"]), file=sys.stderr)
+    out_root.mkdir(parents=True, exist_ok=True)
+    rp = Path(args.report) if args.report else out_root / "split_report.json"
+    rp.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"wrote {rp}")
+    return rc
+
+
 def cmd_fit_release(args: argparse.Namespace) -> int:
     from .release_shape import fit_release_shape, params_for_form
     result = json.loads(Path(args.dynamics).read_text(encoding="utf-8"))
@@ -401,6 +508,25 @@ def build_parser() -> argparse.ArgumentParser:
     cm.add_argument("--channel", type=int, default=0)
     cm.add_argument("--out", default=None, help="write the result as JSON")
     cm.set_defaults(func=cmd_check_markers)
+
+    sp = sub.add_parser("split-session",
+                        help="cut one long recording of several marked probe files into one "
+                             "recorded.wav per file")
+    sp.add_argument("take", help="the long recording")
+    sp.add_argument("--session-dir", default=None,
+                    help="discover 00_calibration, 01_main, 02_dynamics (wav + json) here and "
+                         "write <sub>/recorded.wav and split_report.json in it")
+    sp.add_argument("--probe", action="append", default=None, metavar="WAV[,MANIFEST]",
+                    help="a probe file that was played (repeatable); manifest default: "
+                         "probe.json/dynamics.json/calibration.json next to it")
+    sp.add_argument("--out-dir", default=None,
+                    help="with --probe: write <out-dir>/<probe folder name>/recorded.wav")
+    sp.add_argument("--channel", type=int, default=0, help="channel scanned for clicks (default 0)")
+    sp.add_argument("--pre", type=float, default=0.25, help="margin before the file, s")
+    sp.add_argument("--post", type=float, default=0.25, help="margin after the file, s")
+    sp.add_argument("--force", action="store_true", help="overwrite existing recorded.wav")
+    sp.add_argument("--report", default=None, help="report path (default <dir>/split_report.json)")
+    sp.set_defaults(func=cmd_split_session)
 
     fr = sub.add_parser("fit-release",
                         help="fit the release shape (exponential / linear / mixed in dB) "
