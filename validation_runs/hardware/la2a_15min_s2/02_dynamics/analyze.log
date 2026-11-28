@@ -1,0 +1,5 @@
+wrote ..\validation_runs\hardware\la2a_15min_s2\02_dynamics\analysis\dynamics.json
+wrote ..\validation_runs\hardware\la2a_15min_s2\02_dynamics\analysis\dynamics_report.md
+warning: no --model: input levels are fixed and the GR depth is unknown; the pilot margin below the threshold could not be verified
+  markers      : latency 12000.46 samples start, 12000.47 end; drift +0.00 ppm (+0.01 samples over the file); confidence 1.00
+cells 13; incomplete recovery: 0; memory flags: 0

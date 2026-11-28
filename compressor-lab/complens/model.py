@@ -114,7 +114,7 @@ class CompressorParams:
     attack_ms: float = 10.0
     release_ms: float = 100.0
     release_lin_db_s: float = 0.0          # linear-in-dB release rate (single/program modes), 0 = off
-    release_mode: str = "single"           # single | program | dual | auto
+    release_mode: str = "single"           # single | program | dual | auto | opto
     release_taus_ms: list[list[float]] = field(default_factory=list)  # [[gr_db, tau_ms], ...]
     release_fast_ms: float = 0.0
     release_slow_ms: float = 0.0
@@ -122,6 +122,31 @@ class CompressorParams:
     release_memory_ms: float = 0.0         # auto mode: slow follower of GR
     release_auto_depth: float = 0.0        # auto mode: maximum slow-release weight
     release_auto_curve: float = 1.0        # auto mode: memory -> weight exponent
+    # "opto" release mode (optical cells with exposure memory). GR is the sum of
+    # K parallel branches, K = len(opto_weights) (2 or 3). Branch i follows
+    # w_i * target: charging time constant opto_charge_ms[i], release time
+    # constant opto_release_ms[i]. Branch 0 charges with attack_ms, so
+    # opto_charge_ms[0] is ignored (the fitter stores attack_ms there). The
+    # weights sum to 1. opto_dose_k > 0 stretches the release time constant of
+    # branch 0 by (1 + k * y_last / (w_last * OPTO_DOSE_REF_DB)), where y_last
+    # is the state of the slowest (last) branch. Hold, release_ms,
+    # release_lin_db_s and the dual/auto fields are ignored in this mode.
+    # Optional attack refinements (all 0 / False = the plain recursion, bit-identical):
+    # opto_level_k > 0 divides branch 0's charge time constant by
+    # (1 + k * max(w_0 * target - y_0, 0) / OPTO_DOSE_REF_DB) (a larger overshoot charges
+    # faster); opto_hist_k > 0 divides it further by (1 + k_hist * m), m = y_last /
+    # (w_last * OPTO_DOSE_REF_DB) (the fill of the slowest branch, as in the dose term);
+    # opto_hist_mid applies the same history factor to the charge of the branches between
+    # the first and the last; opto_creep >= 0 raises the slowest branch's target to
+    # w_last * target * (1 + creep) so long exposure can exceed the static curve.
+    opto_weights: list[float] = field(default_factory=list)
+    opto_charge_ms: list[float] = field(default_factory=list)
+    opto_release_ms: list[float] = field(default_factory=list)
+    opto_dose_k: float = 0.0
+    opto_level_k: float = 0.0
+    opto_hist_k: float = 0.0
+    opto_hist_mid: bool = False
+    opto_creep: float = 0.0
     hold_ms: float = 0.0
     threshold_db: float = -20.0
     ratio: float = 4.0
@@ -213,6 +238,136 @@ def target_gr(level_db: float, p: CompressorParams) -> float:
 
 
 # ---------------------------------------------------------------------------
+# opto release (parallel branches with exposure memory)
+# ---------------------------------------------------------------------------
+
+OPTO_DOSE_REF_DB = 10.0      # reference GR (dB) that normalises the dose stretch
+
+
+def opto_branch_count(p: CompressorParams) -> int:
+    """Number of opto branches; validates the three lists when the mode is opto."""
+    k = len(p.opto_weights)
+    if p.release_mode != "opto":
+        return max(k, 1)
+    if k < 1 or len(p.opto_charge_ms) != k or len(p.opto_release_ms) != k:
+        raise ValueError("release_mode 'opto' needs opto_weights, opto_charge_ms and "
+                         "opto_release_ms of equal length >= 1")
+    if p.opto_dose_k > 0.0 and k < 2:
+        raise ValueError("opto_dose_k > 0 needs at least two branches")
+    if (p.opto_hist_k > 0.0 or p.opto_hist_mid) and k < 2:
+        raise ValueError("opto_hist_k / opto_hist_mid need at least two branches")
+    if p.opto_level_k < 0.0 or p.opto_hist_k < 0.0 or p.opto_creep < 0.0:
+        raise ValueError("opto_level_k, opto_hist_k and opto_creep must be >= 0")
+    return k
+
+
+def opto_coeffs(p: CompressorParams, rate: float) -> tuple[list[float], list[float], list[float],
+                                                          float, float, float]:
+    """Per-step coefficients at ``rate`` Hz: (w, charge, release, tau_r0_steps, k_dose, w_last_ref).
+
+    ``charge[i]`` / ``release[i]`` are the one-pole step fractions 1 - exp(-1/(tau*rate)).
+    Branch 0 charges with ``attack_ms``. Used by the audio-rate model and by the
+    control-rate simulation so both evaluate the same recursion.
+    """
+    k = opto_branch_count(p)
+    w = [float(v) for v in p.opto_weights]
+    tc = [float(p.attack_ms)] + [float(v) for v in p.opto_charge_ms[1:]]
+    tr = [float(v) for v in p.opto_release_ms]
+    ac = [-math.expm1(-1.0 / max(t * 0.001 * rate, 1.0)) for t in tc]
+    ar = [-math.expm1(-1.0 / max(t * 0.001 * rate, 1.0)) for t in tr]
+    tr0 = max(tr[0] * 0.001 * rate, 1.0)
+    wref = max(w[k - 1] * OPTO_DOSE_REF_DB, 1e-6)
+    return w, ac, ar, tr0, float(p.opto_dose_k), wref
+
+
+def opto_ext(p: CompressorParams, rate: float) -> Optional[tuple[float, float, float, bool, float]]:
+    """Coefficients of the optional attack refinements at ``rate`` Hz, or None when all are off.
+
+    Returns (ta, level_k, hist_k, hist_mid, creep) with ``ta`` the branch-0 attack time
+    constant in steps (the same clamp as ``opto_coeffs``). None keeps ``opto_step`` on its
+    original code path.
+    """
+    if p.opto_level_k <= 0.0 and p.opto_hist_k <= 0.0 and not p.opto_hist_mid and p.opto_creep <= 0.0:
+        return None
+    ta = max(float(p.attack_ms) * 0.001 * rate, 1.0)
+    return (ta, float(p.opto_level_k), float(p.opto_hist_k), bool(p.opto_hist_mid), float(p.opto_creep))
+
+
+def opto_step(y: list[float], tgt: float, w: list[float], ac: list[float], ar: list[float],
+              tr0: float, dose_k: float, wref: float,
+              ext: Optional[tuple[float, float, float, bool, float]] = None) -> float:
+    """One sample of the opto recursion. Updates ``y`` in place, returns GR (dB)."""
+    n = len(y)
+    if dose_k > 0.0:
+        ar0 = -math.expm1(-1.0 / (tr0 * (1.0 + dose_k * y[n - 1] / wref)))
+    else:
+        ar0 = ar[0]
+    total = 0.0
+    if ext is None:
+        for i in range(n):
+            t = w[i] * tgt
+            yi = y[i]
+            if t > yi:
+                yi += (t - yi) * ac[i]
+            else:
+                yi += (t - yi) * (ar0 if i == 0 else ar[i])
+            y[i] = yi
+            total += yi
+        return total
+    ta, lvl_k, hist_k, hist_mid, creep = ext
+    hf = 1.0 + hist_k * (y[n - 1] / wref) if hist_k > 0.0 else 1.0
+    for i in range(n):
+        t = w[i] * tgt
+        if i == n - 1 and creep > 0.0:
+            t *= 1.0 + creep
+        yi = y[i]
+        if t > yi:
+            if i == 0:
+                f = hf
+                if lvl_k > 0.0:
+                    f *= 1.0 + lvl_k * (t - yi) / OPTO_DOSE_REF_DB
+                a = ac[0] if f == 1.0 else -math.expm1(-f / ta)
+            elif hist_mid and i < n - 1 and hf != 1.0:
+                a = -math.expm1(math.log1p(-ac[i]) * hf)
+            else:
+                a = ac[i]
+            yi += (t - yi) * a
+        else:
+            yi += (t - yi) * (ar0 if i == 0 else ar[i])
+        y[i] = yi
+        total += yi
+    return total
+
+
+def sine_detector_offset_db(p: CompressorParams, sample_rate: int, freq_hz: float = 1000.0) -> float:
+    """Level offset (dB) the sidechain filters and peak detector apply to a steady sine.
+
+    The static curve is defined on the sine peak level; the audio-rate peak
+    detector reads slightly below it (peak release ripple, about -0.2 dB at
+    5 ms / 1 kHz). The control-rate simulation adds this offset so both agree.
+    Returns 0 for the RMS detector (not modelled here).
+    """
+    if p.detector == "rms":
+        return 0.0
+    sr = sample_rate
+    n = int(sr * 0.5)
+    t = np.arange(n, dtype=np.float64) / sr
+    x = np.sin(2.0 * np.pi * freq_hz * t)
+    filters = [Biquad(BiquadSpec(**f), sr) for f in p.sidechain_filters]
+    peak_release = math.exp(-1.0 / max(p.detector_release_ms * 0.001 * sr, 1.0))
+    det = 0.0
+    vals = np.empty(n, dtype=np.float64)
+    for i in range(n):
+        s = float(x[i])
+        for bq in filters:
+            s = bq.process(s)
+        v = abs(s)
+        det = v if v >= det else peak_release * det + (1.0 - peak_release) * v
+        vals[i] = det
+    return float(20.0 * math.log10(max(float(np.mean(vals[n // 2:])), 1e-12)))
+
+
+# ---------------------------------------------------------------------------
 # compressor
 # ---------------------------------------------------------------------------
 
@@ -236,6 +391,8 @@ class UniversalCompressor:
         self.gr_slow[:] = 0.0
         self.release_memory = np.zeros(self.channels, dtype=np.float64)
         self.hold = np.zeros(self.channels, dtype=np.float64)
+        self.opto_y = [[0.0] * (opto_branch_count(self.p) if self.p.release_mode == "opto" else 1)
+                       for _ in range(self.channels)]
         self.fb_state = np.zeros(self.channels, dtype=np.float64)
         self.prev_level_db = np.full(self.channels, -120.0, dtype=np.float64)
         self.direction = np.zeros(self.channels, dtype=np.int8)
@@ -258,6 +415,13 @@ class UniversalCompressor:
         self.release_fast_coeff = math.exp(-1.0 / max(p.release_fast_ms * 0.001 * self.sr, 1.0))
         self.release_slow_coeff = math.exp(-1.0 / max(p.release_slow_ms * 0.001 * self.sr, 1.0))
         self.release_memory_coeff = math.exp(-1.0 / max(p.release_memory_ms * 0.001 * self.sr, 1.0))
+        self.opto = p.release_mode == "opto"
+        if self.opto:
+            (self.opto_w, self.opto_ac, self.opto_ar, self.opto_tr0,
+             self.opto_dose, self.opto_wref) = opto_coeffs(p, self.sr)
+            self.opto_ext = opto_ext(p, self.sr)
+            if len(self.opto_y[0]) != len(self.opto_w):
+                self.opto_y = [[0.0] * len(self.opto_w) for _ in range(self.channels)]
         self.release_fast_fraction = float(np.clip(p.release_fast_fraction, 0.0, 1.0))
         self.release_auto_depth = float(np.clip(p.release_auto_depth, 0.0, 1.0))
         self.release_auto_curve = max(0.05, float(p.release_auto_curve))
@@ -376,6 +540,13 @@ class UniversalCompressor:
         f0 = self.filters[0]
         f1 = self.filters[1] if self.channels > 1 else self.filters[0]
         f0n = len(f0)
+        opto = self.opto
+        if opto:
+            oy0 = list(self.opto_y[0])
+            oy1 = list(self.opto_y[1]) if ch > 1 else oy0
+            ow, oac, oar = self.opto_w, self.opto_ac, self.opto_ar
+            otr0, odose, owref = self.opto_tr0, self.opto_dose, self.opto_wref
+            oext = self.opto_ext
 
         attack = self.attack_coeff
         one_minus_attack = 1.0 - attack
@@ -468,7 +639,11 @@ class UniversalCompressor:
                 tgt0 = _lookup(level)
                 tgt1 = tgt0
 
-            if auto:
+            if opto:
+                gr0 = opto_step(oy0, tgt0, ow, oac, oar, otr0, odose, owref, oext)
+                if ch > 1:
+                    gr1 = opto_step(oy1, tgt1, ow, oac, oar, otr0, odose, owref, oext)
+            elif auto:
                 if tgt0 > gr0:
                     gf0 = attack * gf0 + one_minus_attack * tgt0
                     gs0 = attack * gs0 + one_minus_attack * tgt0
@@ -596,6 +771,10 @@ class UniversalCompressor:
         self.release_memory[0] = mem0
         self.hold[0] = hold0
         self.fb_state[0] = fb0
+        if opto:
+            self.opto_y[0] = oy0
+            if ch > 1:
+                self.opto_y[1] = oy1
         if ch > 1:
             self.rms_state[1] = rms1
             self.det_state[1] = det1
@@ -657,7 +836,12 @@ class UniversalCompressor:
                 # explains. See docs/METHODOLOGY.md.
                 self.prev_level_db[c] = level_db
 
-                if p.release_mode == "auto" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0:
+                if self.opto:
+                    # Optical cell: parallel branches with exposure memory.
+                    self.gr[c] = opto_step(self.opto_y[c], tgt, self.opto_w, self.opto_ac,
+                                           self.opto_ar, self.opto_tr0, self.opto_dose,
+                                           self.opto_wref, self.opto_ext)
+                elif p.release_mode == "auto" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0:
                     # SSL-style programme-dependent release: two release
                     # states plus a memory of how hard the unit has been
                     # driven. The memory selects the slower state after a

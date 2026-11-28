@@ -286,3 +286,91 @@ hold 4.8 ms, RMSE 0.26; bus_auto RMSE 0.35; lala_heavy unchanged (0.11).
 | bus_auto | 1635, 7.45 | 0.36 / 1.16 / 0.68 |
 | bus_fast | 105, 138 | 0.40 / 0.95 / 0.54 |
 | lala_heavy | 71974, 4.20 | 0.11 / 1.24 / 0.11 |
+
+## Fitting the opto release model (`fit-opto`)
+
+The memoryless release forms above cannot reproduce the duration and history
+dependence of an optical cell (see METHODOLOGY section 6, "Opto release").
+`complens fit-opto` fits `release_mode = "opto"` (K = 2 or 3 parallel branches,
+optional dose stretch) to a whole dynamics capture and compares it with the
+single-exponential, combined and dual forms fitted on the same trace.
+
+```powershell
+python -m complens fit-opto ..\validation_runs\hardware\la2a_15min_s2 `
+    --cross-session ..\validation_runs\hardware\la2a_15min `
+    --out ..\validation_runs\hardware\la2a_15min_s2 --scratch ..\scratch\opto
+```
+
+The session folder holds `01_main/` (analysed: `analysis/model.json`,
+`analysis/analysis.json`, `probe.json`, `probe.wav`, `recorded.wav`) and
+`02_dynamics/` (analysed with `analyze-dynamics`: `analysis/dynamics.json`,
+`dynamics.json`, `probe.wav`, `recorded.wav`). Outputs in `--out`:
+`model_la2a_opto.json` (the recommended model), `opto_fit.md`, `opto_fit.json`.
+`--workers N` runs the variant fits (14 fits: 7 variants x 2 objectives) and the
+audio-rate checks (48 kHz model over full probes, about 1.5 minutes each) in a
+process pool; the full run with `--workers 20` took about 15 minutes. Without
+workers it is several times longer. `--no-validate` skips the audio-rate checks,
+`--quick` is a smoke test.
+
+Data: one continuous 1 ms trace from the level reference to the last tail (every
+1 kHz segment: matrix cells with reference bursts and tails, gap test, train,
+steps, random sequence). GR is the 2 ms lock-in GR relative to the rested pilot
+gain (alignment delay and g0 from the `analyze-dynamics` result), the input level
+is the lock-in carrier amplitude. The static GR for each level comes from the
+session's main model (`model.target_gr`, peak domain = sine RMS + 3.01 dB, plus
+the detector's reading of a sine, `model.sine_detector_offset_db`). Because every
+segment is a constant level, the control-rate recursion has a closed form per
+segment (exact for the discrete recursion at 1 kHz, checked against
+`fit_dynamics.simulate_dynamics` to 1e-13 dB and against `UniversalCompressor` at
+48 kHz to 0.02 dB RMS), so one evaluation of the whole 395 s trace takes 8-11 ms.
+
+Objectives (both are fitted for every variant): `rmse` = plain GR RMSE excluding
+5 ms around level transitions (as specified), `logtime_t90` = GR mean square with
+weight 1 / (time since the last level change + 50 ms) plus the mean squared
+ln(predicted t90 / measured t90) over the matrix and gap cells. The plain RMSE is
+dominated by the long near-zero tails and barely sees the 0.3-1 dB slow release
+component that sets t90, so it does not constrain the duration dependence.
+Initial rest, level reference and the random segment (with its tail) are not used
+for training; the random segment is the held-out set. Search: random multistart in
+log-parameter space (1500 draws) and Nelder-Mead from the 6 best distinct starts
+(two passes), bounds in log space; fits within 1 % of a bound (log range) are
+flagged.
+
+Result on LA-2A session 2 (`validation_runs/hardware/la2a_15min_s2/opto_fit.md`):
+opto K=3 +dose (9 parameters) reproduces the release t90 growth with burst length
+(0.2 / 2 / 20 s at -18 dBFS: 226 / 668 / 1286 ms against 274 / 667 / 1516 measured)
+and the gap test (1894 / 1126 ms against 1646 / 1227 measured). The single
+exponential predicts 611 ms for every cell; the dual form 580-590 ms for the
+matrix cells and 1565 / 1140 ms for the gap cells. It does not reproduce the train build-up or the attack
+speed at high GR (main-probe attack segment 5.75 dB RMSE vs 1.98 dB for the
+original dual model).
+
+### Joint fit with the main probe and the attack refinements (`--joint-main`)
+
+```powershell
+python -m complens fit-opto ..\validation_runs\hardware\la2a_15min_s2 `
+    --joint-main --cross-session ..\validation_runs\hardware\la2a_15min `
+    --out ..\validation_runs\hardware\la2a_15min_s2 --scratch ..\scratch\opto2 --workers 20
+```
+
+Needs the v1 result `opto_fit.json` in `--out` (or `--v1-json`; it seeds the search). Fits
+`opto K=3 +dose` and the variants `+lvl` (level-dependent attack), `+hist`, `+lvl +hist`,
+`+creep`, `+lvl +hist +creep`, `+lvl +hist +histmid` jointly on the dynamics trace and the
+main-probe trace (see METHODOLOGY section 6), re-polishes each from the optima of its
+simpler nested variants, evaluates all of them (and the v1 fit and the original dual
+model) on both sessions at control rate and with the audio-rate model over the full main
+probe, and writes `opto_fit_v2.md`, `opto_fit_v2.json` and `model_la2a_opto.json` (an
+existing `model_la2a_opto.json` is first kept as `model_la2a_opto_v1.json`). The audio-rate
+runs (about 40 s each, about 2 GB) are limited to 6 processes. `--variants NAME` limits the
+set, `--t90-weight` sets the weight of the t90 term, `--quick` is a smoke test. One
+evaluation of both traces (dynamics 395 s + main probe 276 s at 1 ms) takes 30-60 ms (the
+level-attack variants 60-110 ms: the overshoot is stepped in a Python loop); a variant fit
+(about 25000 evaluations, then the nested polish) takes 25-80 minutes, the whole run with
+`--workers 20` about 90 minutes.
+
+Result on LA-2A session 2 (`opto_fit_v2.md`): opto K=3 +dose +lvl +hist (11 parameters, t90 weight 3)
+brings the main-probe attack segment from 5.75 to 1.62 dB RMSE (original dual 1.98) and the release segment
+to 0.68 dB (dual 0.82) while keeping the t90 growth with burst length (mean abs ln error 0.19, v1 0.12); the
+full-probe GR RMSE stays above the dual model (1.33 vs 1.18 dB; the sidechain tones carry it, see the
+report) and the train build-up is still not reproduced (0.09 vs 1.04 dB). Session 1 with the same release
+parameters beats the dual model on corr / GR RMSE / attack / release.

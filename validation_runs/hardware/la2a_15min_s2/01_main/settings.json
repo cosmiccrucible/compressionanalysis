@@ -1,0 +1,16 @@
+{
+  "unit": "LA-2A",
+  "session": "la2a_15min_s2 (2026-11-28)",
+  "source": "read from panel screenshot ../panel.png",
+  "mode": "compress",
+  "mode_note": "confirmed by the user (the screenshot looked like Limit)",
+  "peak_reduction": 55,
+  "gain": 33,
+  "hf": null,
+  "meter": "gain_reduction",
+  "calibration": "aimed at 1 kHz -18 dBFS -> 10 dB GR; model gives about 7.5 dB",
+  "interface_0dbfs_dbu": null,
+  "room_temp_c": null,
+  "warm_up_min": null,
+  "notes": "knob values estimated from the screenshot (+-3)"
+}

@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "kind": "complens_calibration",
+  "sample_rate": 48000,
+  "channels": 1,
+  "segments": [
+    {
+      "id": "align_marker_start_a",
+      "kind": "align_marker",
+      "start": 0.4995,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_a",
+      "center_sample": 24000
+    },
+    {
+      "id": "align_marker_start_b",
+      "kind": "align_marker",
+      "start": 0.5395,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_b",
+      "center_sample": 25920
+    },
+    {
+      "id": "content_000",
+      "kind": "content",
+      "start": 5.54,
+      "duration": 30.0,
+      "level_db": null
+    },
+    {
+      "id": "align_marker_end_a",
+      "kind": "align_marker",
+      "start": 36.5395,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_a",
+      "center_sample": 1753920
+    },
+    {
+      "id": "align_marker_end_b",
+      "kind": "align_marker",
+      "start": 36.5995,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_b",
+      "center_sample": 1756800
+    }
+  ],
+  "duration": 37.1,
+  "markers": {
+    "version": 1,
+    "sample_rate": 48000,
+    "click": {
+      "shape": "hann_windowed_cosine",
+      "freq_hz": 4000.0,
+      "duration_s": 0.001,
+      "length_samples": 49,
+      "peak_db": -30.0
+    },
+    "start": {
+      "samples": [
+        24000,
+        25920
+      ],
+      "spacing_s": 0.04,
+      "spacing_samples": 1920
+    },
+    "end": {
+      "samples": [
+        1753920,
+        1756800
+      ],
+      "spacing_s": 0.06,
+      "spacing_samples": 2880
+    },
+    "prefix_samples": 265920,
+    "prefix_s": 5.54,
+    "content_samples": 1440000,
+    "content_duration_s": 30.0,
+    "settle_s": 5.0,
+    "end_settle_s": 1.0
+  }
+}

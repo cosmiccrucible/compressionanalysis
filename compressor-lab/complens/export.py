@@ -114,8 +114,18 @@ def _cpp_set_parameter(specs: list[ParamSpec]) -> str:
     return "\n".join(lines)
 
 
+def _refuse_unsupported(p: CompressorParams) -> None:
+    """The per-model exporters only implement single / program / dual / auto.
+    An unknown mode used to fall through to 'auto' with its fields unset and
+    silently export a plain single release."""
+    if p.release_mode not in ("single", "program", "dual", "auto"):
+        raise ValueError(f"export does not support release_mode {p.release_mode!r}; "
+                         "use the runtime node (node_format) once it supports it")
+
+
 def generate_cpp_header(p: CompressorParams, name: str = "UniversalCompressor",
                         parametric: bool = False, profile: str = "clone") -> str:
+    _refuse_unsupported(p)
     curve = [] if parametric else _clean_curve(p.curve, 64)
     specs = get_profile(profile, p)
     curve_x = ", ".join(_f(x) for x, _ in curve)
@@ -732,6 +742,7 @@ def _snex_set_parameter(specs: list[ParamSpec]) -> str:
 
 def generate_snex_header(p: CompressorParams, parametric: bool = False,
                          profile: str = "clone") -> str:
+    _refuse_unsupported(p)
     curve = [] if parametric else _clean_curve(p.curve, 64)
     curve_fn = _curve_snex(curve, "\t\t")
     param_fn = _curve_snex([], "\t\t")
@@ -1075,6 +1086,7 @@ template <int NV> struct universal_compressor
 
 def generate_network_xml(p: CompressorParams, node_name: str = "universal_compressor",
                          profile: str = "clone") -> str:
+    _refuse_unsupported(p)
     specs = get_profile(profile, p)
     # HISE requires the root container ID to match the network ID (and the
     # file name), but every child node ID must be unique. The SNEX node's
@@ -1118,6 +1130,7 @@ def write_hise_export(p: CompressorParams, out_dir: str | Path,
                       node_name: str = "universal_compressor",
                       parametric: bool = False,
                       profile: str = "clone") -> dict[str, Path]:
+    _refuse_unsupported(p)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     cpp = out / "UniversalCompressor.h"

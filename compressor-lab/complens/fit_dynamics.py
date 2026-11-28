@@ -25,7 +25,7 @@ from typing import Any, Optional
 import numpy as np
 
 from .audio import analytic_envelope, short_time_rms
-from .model import CompressorParams, target_gr
+from .model import CompressorParams, opto_coeffs, opto_ext, opto_step, target_gr
 
 
 def _block_mean(x: np.ndarray, factor: int) -> np.ndarray:
@@ -113,8 +113,15 @@ def extract_targets(cap, makeup: float = 0.0, auto_makeup: float = 0.0,
 
 
 def simulate_dynamics(levels_db: list[float], p: CompressorParams,
-                      rate: float) -> np.ndarray:
-    """Run the gain-smoothing state machine at a fixed control rate."""
+                      rate: float, level_offset_db: float = 0.0) -> np.ndarray:
+    """Run the gain-smoothing state machine at a fixed control rate.
+
+    ``level_offset_db`` is added to every level before the detector (used to
+    mimic the audio-rate detector's reading of a steady sine, see
+    ``model.sine_detector_offset_db``). In ``opto`` mode the branch recursion of
+    the audio-rate model is evaluated with coefficients for ``rate`` (hold,
+    release_ms and release_lin_db_s are ignored).
+    """
     n = len(levels_db)
     out = np.zeros(n, dtype=np.float64)
     if n == 0:
@@ -136,8 +143,13 @@ def simulate_dynamics(levels_db: list[float], p: CompressorParams,
     frac = float(np.clip(p.release_fast_fraction, 0.0, 1.0))
     mode = p.release_mode
     gr = fast = slow = mem = 0.0
+    opto = mode == "opto"
+    if opto:
+        ow, oac, oar, otr0, odose, owref = opto_coeffs(p, rate)
+        oext = opto_ext(p, rate)
+        oy = [0.0] * len(ow)
     for i, lv in enumerate(levels_db):
-        lin = 10.0 ** (float(lv) * 0.05)
+        lin = 10.0 ** ((float(lv) + level_offset_db) * 0.05)
         if is_rms:
             det_state = rms_alpha * det_state + (1.0 - rms_alpha) * lin * lin
             det = math.sqrt(max(det_state, 0.0))
@@ -145,7 +157,9 @@ def simulate_dynamics(levels_db: list[float], p: CompressorParams,
             det = lin if lin >= det_state else peak_rel * det_state + (1.0 - peak_rel) * lin
             det_state = det
         tgt = target_gr(20.0 * math.log10(det) if det > 1e-9 else -180.0, p)
-        if mode == "auto" and p.release_fast_ms > 0 and p.release_slow_ms > 0:
+        if opto:
+            gr = opto_step(oy, tgt, ow, oac, oar, otr0, odose, owref, oext)
+        elif mode == "auto" and p.release_fast_ms > 0 and p.release_slow_ms > 0:
             if tgt > gr:
                 fast = a * fast + (1.0 - a) * tgt
                 slow = a * slow + (1.0 - a) * tgt

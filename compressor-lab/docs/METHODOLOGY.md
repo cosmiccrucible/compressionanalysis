@@ -309,6 +309,123 @@ slow time falls back to single and applies it). The term is fitted from a dynami
 probe by `complens fit-release` (see `DYNAMICS_PROBE.md`, "Fitting the release
 shape"), not by the main-probe release test, which only measures one depth.
 
+### Opto release: parallel branches with exposure memory
+
+Optical (LA-2A style) cells release faster after short bursts than after long
+ones, and the release after a short burst is slower when a hard burst came
+seconds before. A single release pole, the combined law above and the dual mode
+cannot do this (the release law fit on the LA-2A session 2 dynamics capture
+predicts t90 283 ms for every cell against 187-1516 ms measured).
+`release_mode = "opto"` models it with K = 2 or 3 parallel branches
+(`CompressorParams.opto_weights`, `opto_charge_ms`, `opto_release_ms`,
+`opto_dose_k`). With `u` the static target GR in dB (the measured curve at the
+detector level) and weights `w_i` that sum to 1, each branch is a one-pole
+follower of `w_i * u` with a direction-dependent time constant:
+
+```
+if w_i * u > y_i:  y_i += (w_i * u - y_i) * (1 - exp(-1 / (tau_c_i * fs)))
+else:              y_i += (w_i * u - y_i) * (1 - exp(-1 / (tau_r_i * fs)))
+GR = sum_i y_i
+```
+
+Branch 0 charges with `attack_ms` (`opto_charge_ms[0]` is ignored; the fitter
+stores `attack_ms` there). A slow branch (large `tau_c`, large `tau_r`, weight
+`w_i`) fills slowly during a burst and empties slowly, so its share of the GR
+grows with exposure: the release after a long burst is dominated by the slow
+branch (t90 grows with burst length) and GR keeps creeping up during long
+bursts (attack memory). The "dose" variant (`opto_dose_k > 0`) also stretches
+the release of branch 0 by the fill of the slowest branch,
+`tau_r0_eff = tau_r0 * (1 + k * y_last / (w_last * 10 dB))` (the reference GR
+of 10 dB is the constant `model.OPTO_DOSE_REF_DB`), which gives the history
+effect after a hard burst (a fast branch that stays slow for seconds). With
+`opto_dose_k = 0` the branches are independent.
+
+Attack refinements (optional, each fitted; all at 0 / false the recursion above
+is unchanged bit for bit). The first fit (dynamics probe only, 8 dB GR at most)
+gave an attack that is too slow at heavy compression and no train build-up, so
+the charge of branch 0 can depend on how far it is from its target and on the
+exposure history, with `u0 = w_0 * u`, `m = y_last / (w_last * 10 dB)` (the same
+fill as the dose term):
+
+```
+f      = (1 + opto_hist_k * m) * (1 + opto_level_k * max(u0 - y_0, 0) / 10 dB)
+y_0   += (u0 - y_0) * (1 - exp(-f / (attack_ms * fs / 1000)))      # charging
+y_i   += (w_i u - y_i) * (1 - exp(-(1 + opto_hist_k * m) / (tau_c_i * fs)))   # middle branches, only with opto_hist_mid
+target of the last branch = w_last * u * (1 + opto_creep)
+```
+
+`opto_level_k` (level-dependent attack): a larger overshoot charges faster, as a
+brighter EL panel lights the cell faster; this is what makes the first 5-20 ms of a
+4 kHz burst at 12-13 dB GR reach 8-11 dB while the same cell needs hundreds of ms for
+the last dB (the measured 10-90 % rise grows from 3 to 39 ms with burst length 5 to
+500 ms). `opto_hist_k` (history-dependent attack): a filled slow branch speeds the
+charge (the burst train builds up). `opto_creep >= 0`: the slowest branch's target
+may exceed the static curve, so long exposure can pass the plateau of the 8 s steps.
+The static curve is measured on 8 s steps (`static_step` segments), which already
+contain part of the slow charge; the creep term lets the model's GR keep rising past
+that plateau (the dynamics probe's 20 s bursts do: 7.7 dB measured against 7.4 dB for
+the static target). With `opto_creep > 0` the asymptote is `u * (1 + w_last * creep)`.
+`hist_k`, `hist_mid` need two or more branches. The control-rate evaluator
+(`opto_fit.predict_opto_ext`) keeps the per-segment closed form: the history factor
+is a known array (the slowest branch has a closed form), so the history-only attack
+is `t + (y0 - t) exp(-cumsum(f) / ta)`; the level term makes the recursion nonlinear,
+so the overshoot is stepped exactly until it is below 1e-12 dB (1e-6 dB during the
+search) and the remainder uses the closed form.
+
+In opto mode `hold_ms`, `release_ms`, `release_lin_db_s` and the dual/auto
+fields are ignored; every other mode is bit-identical to before (the existing
+hash tests cover this). Both the fast and the generic audio-rate path and all
+channels support it; `fit_dynamics.simulate_dynamics` evaluates the same
+recursion at a control rate. The sine reading of the peak detector (-0.20 dB for
+5 ms / 1 kHz) is passed to the control-rate simulation with
+`model.sine_detector_offset_db`.
+
+`complens fit-opto` (`opto_fit.py`, see `DYNAMICS_PROBE.md`) fits the branch
+parameters to a whole dynamics capture and compares them with the memoryless
+forms by BIC; its results for the LA-2A sessions are in
+`validation_runs/hardware/la2a_15min_s2/opto_fit.md` (v1, dynamics probe only).
+`complens fit-opto --joint-main` (v2, `opto_fit_v2.md`) fits the refined variants
+jointly on the dynamics probe and the main-probe segments:
+
+- Main-probe data (`opto_fit.build_main_trace`): the steady carriers of `01_main`
+  from the reference tone to the distortion steps: static staircase (8 s steps, up
+  and down), knee scan, the six 4 kHz attack bursts and four release bursts with
+  their 12 s tails, sidechain tones, hysteresis sweeps (cut into 100 ms pieces),
+  distortion steps; gaps are simulated as silence. GR is the lock-in amplitude ratio
+  at each segment's carrier (2 ms window, aligned capture, 1 ms grid) relative to the
+  rested gain at that carrier (1 kHz: median over the last 3 s of the sub-threshold
+  steps; 4 kHz: the end of the tail after the 50 ms burst, plus that tail's own,
+  near-zero target). Crest waveforms, programme noise, IMD and stereo segments are not
+  fitted (the programme noise is the main-probe held-out check, through the
+  audio-rate model).
+- Static target of a segment (`target_series`): the model's own sidechain filters,
+  peak detector and static curve run on the actual probe audio, averaged over the
+  last 0.5 s of the segment, i.e. per carrier and waveform (so the sidechain filter
+  magnitude and the detector reading, -0.20 dB for 1 kHz, enter automatically). The
+  sidechain filter of the main model has no high-frequency emphasis, so at 4 kHz the
+  target is about 1.4 dB below the measured GR; this is a static mismatch of the
+  main model (it is the same for the dual model) and is not corrected here.
+- Joint objective (value squared): log-time weighted dynamics MSE (weight
+  1 / (time since level change + 50 ms)) + `t90_mu` x mean ln^2(t90 pred / meas) over
+  the matrix and gap cells + `w_main` x the same log-time weighted MSE over the main
+  segments (static, knee, distortion steps, attack bursts, release bursts and tails;
+  3 ms around segment starts excluded) + `w_pt` x the mean square of 40 point errors
+  (mean GR over the last 35 % of each static, knee and distortion step, GR 3..2 ms
+  before the end of each attack and release burst). The sidechain tones, hysteresis
+  sweeps and reference tone are reported, not fitted (the filter mismatch above would
+  bias the dynamics). `w_main = w_pt = 1`; `t90_mu = 3` for the published fit (`--t90-weight`):
+  with 1 the full-probe fit is slightly better but the t90 growth between 2 s and 20 s
+  bursts is partly lost (`opto_fit_v2_t90w1.md`).
+- Held out: the dynamics random segment, the main-probe programme-noise segment
+  (audio-rate model) and the other session (own static curve, no refit).
+- Recommendation: a variant is eligible when it keeps the v1 release-memory accuracy (mean / max
+  abs ln t90 error <= 0.2 / 0.4, held-out random RMSE <= the v1 fit's); among the eligible
+  ones the lowest mean rank over held-out RMSE, t90 error, the audio-rate full-probe GR /
+  attack / release RMSE of both sessions and the train build-up error. Rank by these, not
+  by the pseudo-BIC of the objective.
+
+The C++ core, the node format and the HISE export do not support `opto` yet.
+
 ## 7. Sidechain filtering
 
 Ten octave-spaced tones from 40 Hz to 16 kHz are played at -9 dBFS RMS. The

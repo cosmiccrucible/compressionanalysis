@@ -1,0 +1,18 @@
+wrote ..\validation_runs\hardware\la2a_15min_s2\01_main\analysis\analysis.json
+wrote ..\validation_runs\hardware\la2a_15min_s2\01_main\analysis\report.html
+  topology     : feedforward
+  detector     : peak
+  threshold    : -24.99 dB (peak)
+  ratio        : 4.35 : 1
+  knee         : 4.50 dB
+  attack       : 22.56 ms
+  release      : 302.87 ms (dual)
+  sidechain    : highpass
+  stereo       : max
+  validation   : corr 0.9839, GR RMSE 1.1838 dB
+  markers      : latency 12000.45 samples start, 12000.44 end; drift -0.00 ppm (-0.01 samples over the file); confidence 1.00
+wrote HISE export:
+  cpp: ..\validation_runs\hardware\la2a_15min_s2\01_main\analysis\hise\UniversalCompressor.h
+  snex: ..\validation_runs\hardware\la2a_15min_s2\01_main\analysis\hise\universal_compressor.h
+  xml: ..\validation_runs\hardware\la2a_15min_s2\01_main\analysis\hise\universal_compressor.xml
+  readme: ..\validation_runs\hardware\la2a_15min_s2\01_main\analysis\hise\README.txt

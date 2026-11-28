@@ -332,6 +332,41 @@ def cmd_fit_release(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fit_opto(args: argparse.Namespace) -> int:
+    from .opto_fit import run_fit_opto, run_fit_opto_v2
+    sdir = Path(args.session)
+    for sub_dir in ("01_main", "02_dynamics"):
+        if not (sdir / sub_dir).is_dir():
+            print(f"error: {sdir}: expected a session folder with 01_main and 02_dynamics",
+                  file=sys.stderr)
+            return 2
+    if args.joint_main:
+        if len(args.cross_session) > 1:
+            print("error: --joint-main takes at most one --cross-session", file=sys.stderr)
+            return 2
+        rep = run_fit_opto_v2(sdir, out_dir=args.out,
+                              cross_session=args.cross_session[0] if args.cross_session else None,
+                              scratch=args.scratch, quick=args.quick, seed=args.seed,
+                              workers=args.workers, v1_json=args.v1_json, variants=args.variants,
+                              t90_mu=args.t90_weight)
+        print(f"recommended: {rep['recommended']}")
+        for n, r in rep["variants"].items():
+            v = r.get("audio", {}).get("s2", {}).get("validation", {})
+            print(f"  {n}: params {r['control']['n_params']}, held-out "
+                  f"{r['control']['dyn']['holdout_rmse_db']:.3f} dB, S2 validation GR RMSE "
+                  f"{v.get('gr_rmse_db')} attack {v.get('attack_rmse_db')} release {v.get('release_rmse_db')}")
+        return 0
+    rep = run_fit_opto(sdir, out_dir=args.out, cross_sessions=args.cross_session,
+                       scratch=args.scratch, validate=not args.no_validate, quick=args.quick,
+                       seed=args.seed, workers=args.workers)
+    print(f"recommended: {rep['recommended']}")
+    for obj, vs in rep["primary"]["objectives"].items():
+        for n, v in vs.items():
+            print(f"  [{obj}] {n}: params {v['n_params']}, train {v['train_rmse_db']:.3f} dB, "
+                  f"held-out {v['holdout_rmse_db']:.3f} dB, BIC {v['bic']:.0f}")
+    return 0
+
+
 def cmd_analyze(args: argparse.Namespace) -> int:
     result = analyze_capture(args.probe, args.processed, args.manifest,
                              validate=not args.no_validate,
@@ -540,6 +575,39 @@ def build_parser() -> argparse.ArgumentParser:
     fr.add_argument("--form", default="combined", choices=("combined", "exponential", "linear"),
                     help="which fitted form to write (default combined)")
     fr.set_defaults(func=cmd_fit_release)
+
+    fo = sub.add_parser("fit-opto",
+                        help="fit the opto release model (parallel branches with exposure "
+                             "memory) to a dynamics capture; writes model_la2a_opto.json, "
+                             "opto_fit.md and opto_fit.json")
+    fo.add_argument("session", help="session folder with 01_main/ and 02_dynamics/ (both "
+                                    "analysed: 01_main/analysis/model.json and "
+                                    "02_dynamics/analysis/dynamics.json)")
+    fo.add_argument("--out", default=None, help="output folder (default: the session folder)")
+    fo.add_argument("--cross-session", action="append", default=[], metavar="DIR",
+                    help="another session folder: predict it with the fitted release "
+                         "parameters and refit jointly (repeatable)")
+    fo.add_argument("--scratch", default=None, help="folder for the cached 1 ms trace")
+    fo.add_argument("--no-validate", action="store_true",
+                    help="skip the audio-rate checks (main-probe validation, release taus)")
+    fo.add_argument("--quick", action="store_true", help="smaller search (smoke test only)")
+    fo.add_argument("--seed", type=int, default=20261128)
+    fo.add_argument("--workers", type=int, default=1,
+                    help="processes for the variant fits and the audio-rate checks (default 1)")
+    fo.add_argument("--joint-main", action="store_true",
+                    help="v2: joint fit on the dynamics probe and the main-probe segments with the "
+                         "level / history attack and creep variants; writes opto_fit_v2.md/json and "
+                         "model_la2a_opto.json (the previous one is kept as model_la2a_opto_v1.json)")
+    fo.add_argument("--v1-json", default=None,
+                    help="--joint-main: opto_fit.json of the dynamics-only fit that seeds the search "
+                         "(default: <out>/opto_fit.json)")
+    fo.add_argument("--variants", action="append", default=None, metavar="NAME",
+                    help="--joint-main: only these variants (base, lvl, hist, lvl+hist, creep, "
+                         "lvl+hist+creep, lvl+hist+histmid); repeatable")
+    fo.add_argument("--t90-weight", type=float, default=1.0,
+                    help="--joint-main: weight of the t90 log-ratio term (dB^2 per ln^2) in the joint "
+                         "objective (default 1)")
+    fo.set_defaults(func=cmd_fit_opto)
 
     r = sub.add_parser("render", help="render a fitted model over a WAV file")
     r.add_argument("model")
