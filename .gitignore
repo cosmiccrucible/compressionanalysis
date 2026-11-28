@@ -10,6 +10,7 @@ dist/
 
 # Audio and captures (regenerate; never commit renders)
 *.wav
+*.reapeaks
 *.f32
 !compressor-lab/examples/*.wav
 compressor-lab/captures/

@@ -43,6 +43,30 @@ Limitations:
 - if the host trims the beginning of the render, the alignment still works as
   long as enough of the sync noise remains.
 
+### Alignment markers (optional)
+
+For hardware sessions the probe can carry alignment clicks (`complens probe
+--markers`, on by default in `validation/make_hardware_probes.py` and
+`validation/make_la2a_15min.py`): 0.5 s silence, two clicks 40 ms apart and 5 s
+of silence before the probe, and 1 s of silence (the probe already ends on its
+own tail), two clicks 60 ms apart and 0.5 s of silence after it. A click is a
+1 ms Hann-windowed 4 kHz burst at -30 dBFS peak (below the threshold of a
+typically set compressor, so it leaves no gain reduction), on all channels
+(no DC, so it survives transformers and AC coupling).
+Segment times in the manifest are shifted by the prefix and a `markers` block
+holds the exact click sample positions. `complens check-markers probe.wav
+recorded.wav` finds each click with a quadrature matched filter (blind to
+polarity and carrier phase, sub-sample peak interpolation) and reports the
+latency at the start and the end of the file and the clock drift in ppm
+((end latency - start latency) / span). The analysers align on the sync noise
+(window starting at the sync segment when markers are present), give the same
+result with and without markers, store the marker result under `markers` and
+warn on drift that moves the end of the file by more than 1 ms or on low
+confidence. The recording is band-passed to 1.5-8 kHz (zero phase) before
+matching, so hum and low-frequency noise do not hide the -30 dBFS clicks. They never resample. Limits: a compressor that reduces the gain on
+the click reshapes it, which biases the absolute latency by up to a few samples
+(not the drift); the recording must contain both click pairs.
+
 ### Capture host state
 
 A renderer must reset the plugin exactly once, at the start of the capture, and

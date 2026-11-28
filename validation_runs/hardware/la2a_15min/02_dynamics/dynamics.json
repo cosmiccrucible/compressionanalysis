@@ -4,7 +4,7 @@
   "sample_rate": 48000,
   "channels": 1,
   "seed": 20261102,
-  "duration": 396.800021,
+  "duration": 403.900021,
   "mode": "reduced",
   "carrier_hz": 1000.0,
   "pilot_db": -45.0,
@@ -26,30 +26,48 @@
   ],
   "segments": [
     {
+      "id": "align_marker_start_a",
+      "kind": "align_marker",
+      "start": 0.4995,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_a",
+      "center_sample": 24000
+    },
+    {
+      "id": "align_marker_start_b",
+      "kind": "align_marker",
+      "start": 0.5395,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_b",
+      "center_sample": 25920
+    },
+    {
       "id": "lead_in_000",
       "kind": "lead_in",
-      "start": 0.0,
+      "start": 5.54,
       "duration": 1.0,
       "level_db": null
     },
     {
       "id": "sync_noise_001",
       "kind": "sync_noise",
-      "start": 1.0,
+      "start": 6.54,
       "duration": 1.0,
       "level_db": -30.0
     },
     {
       "id": "gap_002",
       "kind": "gap",
-      "start": 2.0,
+      "start": 7.54,
       "duration": 0.2,
       "level_db": null
     },
     {
       "id": "reference_tone_003",
       "kind": "reference_tone",
-      "start": 2.2,
+      "start": 7.74,
       "duration": 1.0,
       "level_db": -20.0,
       "freq_hz": 1000.0,
@@ -58,14 +76,14 @@
     {
       "id": "gap_004",
       "kind": "gap",
-      "start": 3.2,
+      "start": 8.74,
       "duration": 0.3,
       "level_db": null
     },
     {
       "id": "initial_rest_005",
       "kind": "initial_rest",
-      "start": 3.5,
+      "start": 9.04,
       "duration": 10.0,
       "level_db": -45.0,
       "group": "initial",
@@ -78,7 +96,7 @@
     {
       "id": "ref_burst_006",
       "kind": "ref_burst",
-      "start": 13.5,
+      "start": 19.04,
       "duration": 0.05,
       "level_db": -18.0,
       "group": "matrix",
@@ -91,7 +109,7 @@
     {
       "id": "ref_tail_007",
       "kind": "ref_tail",
-      "start": 13.55,
+      "start": 19.09,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -104,7 +122,7 @@
     {
       "id": "burst_008",
       "kind": "burst",
-      "start": 28.55,
+      "start": 34.09,
       "duration": 0.2,
       "level_db": -18.0,
       "group": "matrix",
@@ -117,7 +135,7 @@
     {
       "id": "tail_009",
       "kind": "tail",
-      "start": 28.75,
+      "start": 34.29,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -130,7 +148,7 @@
     {
       "id": "ref_burst_010",
       "kind": "ref_burst",
-      "start": 43.75,
+      "start": 49.29,
       "duration": 0.05,
       "level_db": -24.0,
       "group": "matrix",
@@ -143,7 +161,7 @@
     {
       "id": "ref_tail_011",
       "kind": "ref_tail",
-      "start": 43.8,
+      "start": 49.34,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -156,7 +174,7 @@
     {
       "id": "burst_012",
       "kind": "burst",
-      "start": 58.8,
+      "start": 64.34,
       "duration": 20.0,
       "level_db": -24.0,
       "group": "matrix",
@@ -169,7 +187,7 @@
     {
       "id": "tail_013",
       "kind": "tail",
-      "start": 78.8,
+      "start": 84.34,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -182,7 +200,7 @@
     {
       "id": "ref_burst_014",
       "kind": "ref_burst",
-      "start": 93.8,
+      "start": 99.34,
       "duration": 0.05,
       "level_db": -18.0,
       "group": "matrix",
@@ -195,7 +213,7 @@
     {
       "id": "ref_tail_015",
       "kind": "ref_tail",
-      "start": 93.85,
+      "start": 99.39,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -208,7 +226,7 @@
     {
       "id": "burst_016",
       "kind": "burst",
-      "start": 108.85,
+      "start": 114.39,
       "duration": 20.0,
       "level_db": -18.0,
       "group": "matrix",
@@ -221,7 +239,7 @@
     {
       "id": "tail_017",
       "kind": "tail",
-      "start": 128.85,
+      "start": 134.39,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -234,7 +252,7 @@
     {
       "id": "ref_burst_018",
       "kind": "ref_burst",
-      "start": 143.85,
+      "start": 149.39,
       "duration": 0.05,
       "level_db": -24.0,
       "group": "matrix",
@@ -247,7 +265,7 @@
     {
       "id": "ref_tail_019",
       "kind": "ref_tail",
-      "start": 143.9,
+      "start": 149.44,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -260,7 +278,7 @@
     {
       "id": "burst_020",
       "kind": "burst",
-      "start": 158.9,
+      "start": 164.44,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "matrix",
@@ -273,7 +291,7 @@
     {
       "id": "tail_021",
       "kind": "tail",
-      "start": 159.1,
+      "start": 164.64,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -286,7 +304,7 @@
     {
       "id": "ref_burst_022",
       "kind": "ref_burst",
-      "start": 174.1,
+      "start": 179.64,
       "duration": 0.05,
       "level_db": -24.0,
       "group": "matrix",
@@ -299,7 +317,7 @@
     {
       "id": "ref_tail_023",
       "kind": "ref_tail",
-      "start": 174.15,
+      "start": 179.69,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -312,7 +330,7 @@
     {
       "id": "burst_024",
       "kind": "burst",
-      "start": 189.15,
+      "start": 194.69,
       "duration": 2.0,
       "level_db": -24.0,
       "group": "matrix",
@@ -325,7 +343,7 @@
     {
       "id": "tail_025",
       "kind": "tail",
-      "start": 191.15,
+      "start": 196.69,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -338,7 +356,7 @@
     {
       "id": "ref_burst_026",
       "kind": "ref_burst",
-      "start": 206.15,
+      "start": 211.69,
       "duration": 0.05,
       "level_db": -18.0,
       "group": "matrix",
@@ -351,7 +369,7 @@
     {
       "id": "ref_tail_027",
       "kind": "ref_tail",
-      "start": 206.2,
+      "start": 211.74,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -364,7 +382,7 @@
     {
       "id": "burst_028",
       "kind": "burst",
-      "start": 221.2,
+      "start": 226.74,
       "duration": 2.0,
       "level_db": -18.0,
       "group": "matrix",
@@ -377,7 +395,7 @@
     {
       "id": "tail_029",
       "kind": "tail",
-      "start": 223.2,
+      "start": 228.74,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "matrix",
@@ -390,7 +408,7 @@
     {
       "id": "hard_burst_030",
       "kind": "hard_burst",
-      "start": 238.2,
+      "start": 243.74,
       "duration": 5.0,
       "level_db": -18.0,
       "group": "gap",
@@ -403,7 +421,7 @@
     {
       "id": "pilot_gap_031",
       "kind": "pilot_gap",
-      "start": 243.2,
+      "start": 248.74,
       "duration": 0.5,
       "level_db": -45.0,
       "group": "gap",
@@ -417,7 +435,7 @@
     {
       "id": "probe_burst_032",
       "kind": "probe_burst",
-      "start": 243.7,
+      "start": 249.24,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "gap",
@@ -430,7 +448,7 @@
     {
       "id": "tail_033",
       "kind": "tail",
-      "start": 243.9,
+      "start": 249.44,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "gap",
@@ -443,7 +461,7 @@
     {
       "id": "hard_burst_034",
       "kind": "hard_burst",
-      "start": 258.9,
+      "start": 264.44,
       "duration": 5.0,
       "level_db": -18.0,
       "group": "gap",
@@ -456,7 +474,7 @@
     {
       "id": "pilot_gap_035",
       "kind": "pilot_gap",
-      "start": 263.9,
+      "start": 269.44,
       "duration": 3.0,
       "level_db": -45.0,
       "group": "gap",
@@ -470,7 +488,7 @@
     {
       "id": "probe_burst_036",
       "kind": "probe_burst",
-      "start": 266.9,
+      "start": 272.44,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "gap",
@@ -483,7 +501,7 @@
     {
       "id": "tail_037",
       "kind": "tail",
-      "start": 267.1,
+      "start": 272.64,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "gap",
@@ -496,7 +514,7 @@
     {
       "id": "train_burst_038",
       "kind": "train_burst",
-      "start": 282.1,
+      "start": 287.64,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "train",
@@ -511,7 +529,7 @@
     {
       "id": "train_gap_039",
       "kind": "train_gap",
-      "start": 282.3,
+      "start": 287.84,
       "duration": 0.3,
       "level_db": -45.0,
       "group": "train",
@@ -525,7 +543,7 @@
     {
       "id": "train_burst_040",
       "kind": "train_burst",
-      "start": 282.6,
+      "start": 288.14,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "train",
@@ -540,7 +558,7 @@
     {
       "id": "train_gap_041",
       "kind": "train_gap",
-      "start": 282.8,
+      "start": 288.34,
       "duration": 0.3,
       "level_db": -45.0,
       "group": "train",
@@ -554,7 +572,7 @@
     {
       "id": "train_burst_042",
       "kind": "train_burst",
-      "start": 283.1,
+      "start": 288.64,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "train",
@@ -569,7 +587,7 @@
     {
       "id": "train_gap_043",
       "kind": "train_gap",
-      "start": 283.3,
+      "start": 288.84,
       "duration": 0.3,
       "level_db": -45.0,
       "group": "train",
@@ -583,7 +601,7 @@
     {
       "id": "train_burst_044",
       "kind": "train_burst",
-      "start": 283.6,
+      "start": 289.14,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "train",
@@ -598,7 +616,7 @@
     {
       "id": "train_gap_045",
       "kind": "train_gap",
-      "start": 283.8,
+      "start": 289.34,
       "duration": 0.3,
       "level_db": -45.0,
       "group": "train",
@@ -612,7 +630,7 @@
     {
       "id": "train_burst_046",
       "kind": "train_burst",
-      "start": 284.1,
+      "start": 289.64,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "train",
@@ -627,7 +645,7 @@
     {
       "id": "train_gap_047",
       "kind": "train_gap",
-      "start": 284.3,
+      "start": 289.84,
       "duration": 0.3,
       "level_db": -45.0,
       "group": "train",
@@ -641,7 +659,7 @@
     {
       "id": "train_burst_048",
       "kind": "train_burst",
-      "start": 284.6,
+      "start": 290.14,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "train",
@@ -656,7 +674,7 @@
     {
       "id": "train_gap_049",
       "kind": "train_gap",
-      "start": 284.8,
+      "start": 290.34,
       "duration": 0.3,
       "level_db": -45.0,
       "group": "train",
@@ -670,7 +688,7 @@
     {
       "id": "train_burst_050",
       "kind": "train_burst",
-      "start": 285.1,
+      "start": 290.64,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "train",
@@ -685,7 +703,7 @@
     {
       "id": "train_gap_051",
       "kind": "train_gap",
-      "start": 285.3,
+      "start": 290.84,
       "duration": 0.3,
       "level_db": -45.0,
       "group": "train",
@@ -699,7 +717,7 @@
     {
       "id": "train_burst_052",
       "kind": "train_burst",
-      "start": 285.6,
+      "start": 291.14,
       "duration": 0.2,
       "level_db": -24.0,
       "group": "train",
@@ -714,7 +732,7 @@
     {
       "id": "tail_053",
       "kind": "tail",
-      "start": 285.8,
+      "start": 291.34,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "train",
@@ -727,7 +745,7 @@
     {
       "id": "step_a_054",
       "kind": "step_a",
-      "start": 300.8,
+      "start": 306.34,
       "duration": 3.0,
       "level_db": -18.0,
       "group": "step",
@@ -740,7 +758,7 @@
     {
       "id": "step_b_055",
       "kind": "step_b",
-      "start": 303.8,
+      "start": 309.34,
       "duration": 5.0,
       "level_db": -24.0,
       "group": "step",
@@ -753,7 +771,7 @@
     {
       "id": "tail_056",
       "kind": "tail",
-      "start": 308.8,
+      "start": 314.34,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "step",
@@ -766,7 +784,7 @@
     {
       "id": "step_a_057",
       "kind": "step_a",
-      "start": 323.8,
+      "start": 329.34,
       "duration": 3.0,
       "level_db": -24.0,
       "group": "step",
@@ -779,7 +797,7 @@
     {
       "id": "step_b_058",
       "kind": "step_b",
-      "start": 326.8,
+      "start": 332.34,
       "duration": 5.0,
       "level_db": -18.0,
       "group": "step",
@@ -792,7 +810,7 @@
     {
       "id": "tail_059",
       "kind": "tail",
-      "start": 331.8,
+      "start": 337.34,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "step",
@@ -805,7 +823,7 @@
     {
       "id": "transient_bed_060",
       "kind": "transient_bed",
-      "start": 346.8,
+      "start": 352.34,
       "duration": 2.0833e-05,
       "level_db": -24.0,
       "group": "transient",
@@ -820,7 +838,7 @@
     {
       "id": "tail_061",
       "kind": "tail",
-      "start": 346.800020833,
+      "start": 352.340020833,
       "duration": 15.0,
       "level_db": -45.0,
       "group": "transient",
@@ -833,7 +851,7 @@
     {
       "id": "random_seq_062",
       "kind": "random_seq",
-      "start": 361.800020833,
+      "start": 367.340020833,
       "duration": 30.0,
       "level_db": -28.36,
       "group": "random",
@@ -1073,7 +1091,7 @@
     {
       "id": "tail_063",
       "kind": "tail",
-      "start": 391.800020833,
+      "start": 397.340020833,
       "duration": 5.0,
       "level_db": -45.0,
       "group": "random",
@@ -1082,6 +1100,24 @@
       "depth_db": null,
       "nominal_depth_db": null,
       "depth_achieved_db": null
+    },
+    {
+      "id": "align_marker_end_a",
+      "kind": "align_marker",
+      "start": 403.339520833,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_a",
+      "center_sample": 19360321
+    },
+    {
+      "id": "align_marker_end_b",
+      "kind": "align_marker",
+      "start": 403.399520833,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_b",
+      "center_sample": 19363201
     }
   ],
   "config": {
@@ -1136,5 +1172,38 @@
     "random_max_s": 4.0,
     "end_tail_s": 5.0,
     "model_path": null
+  },
+  "markers": {
+    "version": 1,
+    "sample_rate": 48000,
+    "click": {
+      "shape": "hann_windowed_cosine",
+      "freq_hz": 4000.0,
+      "duration_s": 0.001,
+      "length_samples": 49,
+      "peak_db": -30.0
+    },
+    "start": {
+      "samples": [
+        24000,
+        25920
+      ],
+      "spacing_s": 0.04,
+      "spacing_samples": 1920
+    },
+    "end": {
+      "samples": [
+        19360321,
+        19363201
+      ],
+      "spacing_s": 0.06,
+      "spacing_samples": 2880
+    },
+    "prefix_samples": 265920,
+    "prefix_s": 5.54,
+    "content_samples": 19046401,
+    "content_duration_s": 396.800020833,
+    "settle_s": 5.0,
+    "end_settle_s": 1.0
   }
 }

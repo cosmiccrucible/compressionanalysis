@@ -368,10 +368,13 @@ def build_probe(config: Optional[ProbeConfig] = None) -> tuple[np.ndarray, dict[
 
 
 def write_probe(out_dir: str | Path, config: Optional[ProbeConfig] = None,
-                bit_depth: int = 32) -> tuple[Path, Path]:
+                bit_depth: int = 32, markers: bool = False) -> tuple[Path, Path]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     audio, manifest = build_probe(config)
+    if markers:
+        from .markers import add_markers
+        audio, manifest = add_markers(audio, manifest, manifest["sample_rate"])
     wav_path = out / "probe.wav"
     json_path = out / "probe.json"
     write_wav(wav_path, audio, manifest["sample_rate"], bit_depth=bit_depth)

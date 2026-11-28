@@ -33,6 +33,12 @@ after the reference burst; default: the full tail T, see Durations), `--pilot-db
 `dynamics.json` next to the probe), `--out`, `--g0-mode` and `--channel` (see
 Analysis).
 
+Add `--markers` to put alignment clicks around the probe (5.5 s before, 1.5 s
+after, so the duration grows by 7 s). The manifest segment times are shifted,
+`analyze-dynamics` gives the same cell results as for the plain probe, and the
+result gets a `markers` block (latency at both ends, drift in ppm). See
+METHODOLOGY.md, "Alignment markers", and `complens check-markers`.
+
 Write the probe and the main-probe captures to different directories: both
 write a `probe.wav`.
 

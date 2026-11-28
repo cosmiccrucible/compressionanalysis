@@ -575,11 +575,15 @@ def build_dynamics_probe(cfg: Optional[DynamicsConfig] = None,
 
 def write_dynamics_probe(out_dir: str | Path, cfg: Optional[DynamicsConfig] = None,
                          params: Optional[CompressorParams] = None,
-                         bit_depth: int = 32) -> tuple[Path, Path, dict[str, Any]]:
+                         bit_depth: int = 32,
+                         markers: bool = False) -> tuple[Path, Path, dict[str, Any]]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     cfg = cfg or DynamicsConfig()
     audio, manifest = build_dynamics_probe(cfg, params)
+    if markers:
+        from .markers import add_markers
+        audio, manifest = add_markers(audio, manifest, manifest["sample_rate"])
     wav_path = out / "probe.wav"
     json_path = out / "dynamics.json"
     write_wav(wav_path, audio, manifest["sample_rate"], bit_depth=bit_depth)

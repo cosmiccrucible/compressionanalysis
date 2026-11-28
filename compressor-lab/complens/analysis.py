@@ -21,9 +21,11 @@ from .audio import (
     analytic_envelope,
     db,
     db_to_lin,
+    estimate_delay,
     imd_db,
     read_wav,
     rms_db,
+    shift_signal,
     smooth,
     thd_db,
     tone_amplitude,
@@ -39,6 +41,7 @@ from .fit import (
     interp_table,
     local_ratio,
 )
+from .markers import find_markers
 from .model import CompressorParams, UniversalCompressor
 from .signals import segment_slice
 
@@ -51,6 +54,33 @@ class LoadedCapture:
     manifest: dict[str, Any]
     alignment: Any
     channels: int
+    markers: Optional[dict[str, Any]] = None
+
+
+def _align_pair(probe: np.ndarray, processed: np.ndarray, sr: int,
+                manifest: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, Any]:
+    """align_pair, with the correlation window moved to the sync noise when the
+    manifest has an alignment-marker block (the file then starts with silence
+    and clicks, which must not be part of the window). Without markers this is
+    exactly align_pair."""
+    sync = next((s for s in manifest.get("segments", []) if s.get("kind") == "sync_noise"), None)
+    if not manifest.get("markers") or sync is None:
+        return align_pair(probe, processed, sr, max_delay_s=2.0)
+    ref = np.asarray(probe, dtype=np.float64)
+    rec = np.asarray(processed, dtype=np.float64)
+    ref = ref[:, None] if ref.ndim == 1 else ref
+    rec = rec[:, None] if rec.ndim == 1 else rec
+    ch = min(ref.shape[1], rec.shape[1])
+    ref, rec = ref[:, :ch], rec[:, :ch]
+    reft = next((s for s in manifest["segments"] if s.get("kind") == "reference_tone"), None)
+    end_s = (reft["start"] + reft["duration"]) if reft else (sync["start"] + sync["duration"])
+    al = estimate_delay(ref[:, 0], rec[:, 0], sr, max_delay_s=2.0,
+                        search_s=end_s - sync["start"], start_s=sync["start"])
+    rec = shift_signal(rec, -al.delay_samples)
+    if al.polarity < 0:
+        rec = -rec
+    n = min(ref.shape[0], rec.shape[0])
+    return ref[:n], rec[:n], al
 
 
 def load_capture(probe_path: str | Path, processed_path: str | Path,
@@ -72,10 +102,10 @@ def load_capture(probe_path: str | Path, processed_path: str | Path,
         raise ValueError(
             f"channel count mismatch: probe {probe.shape[1]}, processed {processed.shape[1]}"
         )
-    aligned_probe, aligned_processed, alignment = align_pair(
-        probe, processed, sr, max_delay_s=2.0)
+    mk = find_markers(processed, manifest, sr) if manifest.get("markers") else None
+    aligned_probe, aligned_processed, alignment = _align_pair(probe, processed, sr, manifest)
     return LoadedCapture(aligned_probe, aligned_processed, sr, manifest, alignment,
-                         aligned_probe.shape[1])
+                         aligned_probe.shape[1], mk)
 
 
 def _slice_for(seg: dict[str, Any], sr: int, pre_s: float = 0.0,
@@ -610,7 +640,7 @@ def _measure_bypass(cap: LoadedCapture, bypass_path: str | Path,
     raw, sr = read_wav(bypass_path)
     if sr != cap.sample_rate:
         raise ValueError("bypass capture sample rate does not match the probe")
-    _, aligned, alignment = align_pair(cap.probe, raw, sr, max_delay_s=2.0)
+    _, aligned, alignment = _align_pair(cap.probe, raw, sr, cap.manifest)
     rows = []
     for s in cap.manifest["segments"]:
         if s["kind"] not in ("dist_step", "imd"):
@@ -1138,6 +1168,8 @@ def analyze_capture(probe_path: str | Path, processed_path: str | Path,
             "validation_program_rmse_db": validation.get("segments", {}).get("program", {}).get("rmse_db"),
         },
     }
+    if cap.markers is not None:
+        result["markers"] = cap.markers
     return result
 
 

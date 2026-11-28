@@ -22,6 +22,15 @@ from .dynamics_probe import DynamicsConfig, load_model as load_dynamics_model, w
 from .signals import ProbeConfig, write_probe
 
 
+def _print_markers(m: dict) -> None:
+    if not m.get("found"):
+        print("  markers      : not found")
+        return
+    print(f"  markers      : latency {m['latency_start_samples']:.2f} samples start, "
+          f"{m['latency_end_samples']:.2f} end; drift {m['drift_ppm']:+.2f} ppm "
+          f"({m['drift_end_samples']:+.2f} samples over the file); confidence {m['confidence']:.2f}")
+
+
 def _print_summary(result: dict) -> None:
     s = result["summary"]
     print(f"  topology     : {s['topology']}")
@@ -37,6 +46,10 @@ def _print_summary(result: dict) -> None:
         v = result["validation"]
         print(f"  validation   : corr {v['output_correlation']:.4f}, "
               f"GR RMSE {v.get('gr_rmse_db')} dB")
+    if result.get("markers"):
+        _print_markers(result["markers"])
+        for w in result["markers"]["warnings"]:
+            print(f"warning: {w}")
 
 
 def cmd_probe(args: argparse.Namespace) -> int:
@@ -60,7 +73,7 @@ def cmd_probe(args: argparse.Namespace) -> int:
         if args.quick:
             print("warning: --slow-static overrides --quick step lengths")
         cfg.apply_slow_static()
-    wav, manifest = write_probe(args.out, cfg, bit_depth=args.bit_depth)
+    wav, manifest = write_probe(args.out, cfg, bit_depth=args.bit_depth, markers=args.markers)
     print(f"wrote {wav}")
     print(f"wrote {manifest}")
     print(f"duration {json.loads(manifest.read_text())['duration']:.1f} s, "
@@ -78,7 +91,8 @@ def cmd_probe_dynamics(args: argparse.Namespace) -> int:
     params = load_dynamics_model(args.model) if args.model else None
     try:
         wav, manifest_path, manifest = write_dynamics_probe(args.out, cfg, params,
-                                                            bit_depth=args.bit_depth)
+                                                            bit_depth=args.bit_depth,
+                                                            markers=args.markers)
     except ValueError as exc:
         print(f"error: {exc}")
         return 2
@@ -112,6 +126,8 @@ def cmd_analyze_dynamics(args: argparse.Namespace) -> int:
     print(f"wrote {rp}")
     for w in result["warnings"]:
         print(f"warning: {w}")
+    if result.get("markers"):
+        _print_markers(result["markers"])
     fp = result["fingerprints"]
     print(f"cells {len(result['cells'])}; incomplete recovery: "
           f"{len(fp['incomplete_recovery'])}; memory flags: {len(fp['memory_flags'])}")
@@ -125,6 +141,58 @@ def _load_model_arg(path: str) -> CompressorParams:
     if "model" in data:
         return CompressorParams.from_dict(data["model"])
     return CompressorParams.from_dict(data)
+
+
+def cmd_check_markers(args: argparse.Namespace) -> int:
+    from .markers import find_markers
+    try:
+        _, sr = read_wav(args.probe)
+        rec, sr2 = read_wav(args.recorded)
+        if sr != sr2:
+            print(f"error: sample rate mismatch: probe {sr} Hz, recorded {sr2} Hz", file=sys.stderr)
+            return 2
+        manifest_path = args.manifest
+        if manifest_path is None:
+            probe_dir = Path(args.probe).parent
+            for name in ("probe.json", "dynamics.json", "calibration.json"):
+                if (probe_dir / name).exists() and "markers" in json.loads(
+                        (probe_dir / name).read_text(encoding="utf-8")):
+                    manifest_path = probe_dir / name
+                    break
+            if manifest_path is None:
+                manifest_path = Path(args.probe).with_suffix(".json")
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        m = find_markers(rec, manifest, sr, channel=args.channel)
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"manifest {manifest_path}")
+    if m["start"]:
+        print(f"  start clicks at {m['start']['positions'][0]:.2f}, {m['start']['positions'][1]:.2f} "
+              f"(expected {m['start']['expected'][0]}, {m['start']['expected'][1]}); "
+              f"NCC {m['start']['ncc'][0]:.2f}, {m['start']['ncc'][1]:.2f}")
+    if m["end"]:
+        print(f"  end clicks at {m['end']['positions'][0]:.2f}, {m['end']['positions'][1]:.2f} "
+              f"(expected {m['end']['expected'][0]}, {m['end']['expected'][1]}); "
+              f"NCC {m['end']['ncc'][0]:.2f}, {m['end']['ncc'][1]:.2f}")
+    if m["latency_start_samples"] is not None:
+        print(f"  latency start: {m['latency_start_samples']:.2f} samples "
+              f"({m['latency_start_ms']:.3f} ms)")
+    if m["latency_end_samples"] is not None:
+        print(f"  latency end  : {m['latency_end_samples']:.2f} samples "
+              f"({m['latency_end_ms']:.3f} ms)")
+    if m["drift_ppm"] is not None:
+        print(f"  drift        : {m['drift_ppm']:+.2f} ppm "
+              f"({m['drift_end_samples']:+.2f} samples over the file)")
+    print(f"  confidence   : {m['confidence']:.2f}")
+    for w in m["warnings"]:
+        print(f"warning: {w}")
+    if args.out:
+        Path(args.out).write_text(json.dumps(m, indent=2), encoding="utf-8")
+    if not m["found"]:
+        print("error: markers missing", file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_fit_release(args: argparse.Namespace) -> int:
@@ -260,6 +328,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="15 s release tails for optical/vari-mu compressors")
     q.add_argument("--slow-static", action="store_true",
                    help="6 s static steps and 2 s resets (slow-release units)")
+    q.add_argument("--markers", action="store_true",
+                   help="add alignment clicks (start and end) to measure latency and clock drift")
     q.set_defaults(func=cmd_probe)
 
     a = sub.add_parser("analyze", help="analyse a rendered probe")
@@ -303,6 +373,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "tail doubles as the rest before the main burst; a shorter value "
                          "shortens the probe but the main burst may start from a charged slow state)")
     pd.add_argument("--pilot-db", type=float, default=-45.0, help="pilot level, sine RMS dBFS")
+    pd.add_argument("--markers", action="store_true",
+                    help="add alignment clicks (start and end) to measure latency and clock drift")
     pd.set_defaults(func=cmd_probe_dynamics)
 
     ad = sub.add_parser("analyze-dynamics", help="analyse a rendered dynamics probe")
@@ -318,6 +390,17 @@ def build_parser() -> argparse.ArgumentParser:
                          "analysed; a warning is printed if the other channel differs from it "
                          "by more than 0.5 dB RMS over the matrix cells")
     ad.set_defaults(func=cmd_analyze_dynamics)
+
+    cm = sub.add_parser("check-markers",
+                        help="measure latency and clock drift from the alignment clicks")
+    cm.add_argument("probe", help="the marked probe (or calibration) WAV that was played")
+    cm.add_argument("recorded", help="the recording of it")
+    cm.add_argument("--manifest", default=None,
+                    help="default: probe.json, dynamics.json or calibration.json next to the probe "
+                         "(whichever has a markers block)")
+    cm.add_argument("--channel", type=int, default=0)
+    cm.add_argument("--out", default=None, help="write the result as JSON")
+    cm.set_defaults(func=cmd_check_markers)
 
     fr = sub.add_parser("fit-release",
                         help="fit the release shape (exponential / linear / mixed in dB) "

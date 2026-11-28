@@ -52,6 +52,7 @@ from typing import Any, Optional
 import numpy as np
 
 from .audio import estimate_delay, read_wav
+from .markers import find_markers
 from .dynamics_probe import PILOT_KINDS
 
 KIND = "complens_dynamics_analysis"
@@ -617,15 +618,24 @@ def analyze_dynamics(probe_path: str | Path, processed_path: str | Path,
         raise ValueError("manifest has no sync_noise segment")
     reft = next((s for s in manifest["segments"] if s["kind"] == "reference_tone"), None)
     end_s = (reft["start"] + reft["duration"]) if reft else (sync["start"] + sync["duration"])
-    # start_s stays 0 (estimate_delay handles start_s > 0 now, but the window from the file
-    # start already covers lead-in silence, sync noise and the level reference tone).
-    al = estimate_delay(probe, proc, sr, max_delay_s=2.0, search_s=end_s, start_s=0.0)
+    marked = bool(manifest.get("markers"))
+    # Without markers the window starts at the file start (lead-in silence, sync
+    # noise, level reference). With markers the file starts with silence and
+    # clicks, so the window starts at the sync noise instead.
+    win_start = float(sync["start"]) if marked else 0.0
+    al = estimate_delay(probe, proc, sr, max_delay_s=2.0, search_s=end_s - win_start,
+                        start_s=win_start)
     delay = int(round(al.delay_samples))
     if al.confidence < 0.3:
         warnings.append(f"low alignment confidence {al.confidence:.2f}; check that the processed "
                         "file is the rendered probe at the same sample rate")
     if probe.size > proc.size + abs(delay):
         warnings.append("processed file is shorter than the probe; trailing segments may be empty")
+
+    markers_report = None
+    if marked:
+        markers_report = find_markers(proc_all, manifest, sr, channel=channel)
+        warnings.extend(markers_report["warnings"])
 
     ctx = _Ctx(probe, proc, sr, delay)
     init = next((s for s in manifest["segments"] if s["kind"] == "initial_rest"), None)
@@ -681,6 +691,8 @@ def analyze_dynamics(probe_path: str | Path, processed_path: str | Path,
         "fingerprints": fingerprints(cells),
         "warnings": warnings + list(manifest.get("warnings", [])),
     }
+    if markers_report is not None:
+        result["markers"] = markers_report
     return _clean(result)
 
 

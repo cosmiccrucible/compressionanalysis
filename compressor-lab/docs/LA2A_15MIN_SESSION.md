@@ -15,11 +15,28 @@ Output: `validation_runs\hardware\la2a_15min\` (WAVs are gitignored).
 
 | File | Length | What it measures |
 |---|---|---|
-| `00_calibration/calibration.wav` | 0:30 | 1 kHz at -18 dBFS RMS (20 s) for setting Peak Reduction, then 10 s silence (noise floor) |
-| `01_main/probe.wav` | 4:45 | static curve, knee, crest/detector, attack, release (12 s tails), sidechain tones, distortion, programme noise |
-| `02_dynamics/probe.wav` | 6:37 | opto memory: bursts of 0.2 / 2 / 20 s at -24 and -18 dBFS with 15 s tails, gap test, burst train, partial steps, 30 s random sequence |
+| `00_calibration/calibration.wav` | 0:37 | 1 kHz at -18 dBFS RMS (20 s) for setting Peak Reduction, then 10 s silence (noise floor); alignment clicks before and after |
+| `01_main/probe.wav` | 4:52 | static curve, knee, crest/detector, attack, release (12 s tails), sidechain tones, distortion, programme noise |
+| `02_dynamics/probe.wav` | 6:44 | opto memory: bursts of 0.2 / 2 / 20 s at -24 and -18 dBFS with 15 s tails, gap test, burst train, partial steps, 30 s random sequence |
 
 All files are mono, 48 kHz, 32-bit float. Play them at 48 kHz.
+
+**Alignment markers.** Every file starts with 0.5 s of silence, two short clicks
+40 ms apart and 5 s of silence before the real content, and ends with 1 s of
+silence, two clicks 60 ms apart and 0.5 s of silence. The clicks are 1 ms
+Hann-windowed 4 kHz bursts at -30 dBFS peak (no DC, so transformers and AC
+coupling pass them intact; below the LA-2A's threshold at the calibrated
+setting, so they leave no gain reduction, and 5 s plus the 1 s lead-in separate
+them from the first measured segment). After the
+session `check-markers` finds them in the recording and reports the latency at
+the start and at the end of the file and the playback/record clock drift in
+ppm. The analysers use the content (sync noise) for alignment and give the same
+result as for an unmarked probe; with markers they also report the marker
+result and warn if the drift would move the end of the file by more than 1 ms.
+Start the recording no more than about 3 s before pressing play and stop it
+after the file ends, so both click pairs are in the recording (the start
+clicks are searched within 4 s, the end clicks within 2 s). All files share the
+same start pattern, so a wrong file is only caught by its missing end clicks.
 
 ## Before the slot (does not use LA-2A time)
 
@@ -38,15 +55,15 @@ All files are mono, 48 kHz, 32-bit float. Play them at 48 kHz.
 | Time | Step |
 |---|---|
 | 0:00-1:30 | **Calibrate.** Compress mode, HF/emphasis knob (if present) at its default. Loop `calibration.wav` and turn **Peak Reduction** until the meter (GR mode) reads about **10 dB**. Then set **Gain** so the recorded tone sits near -18 dBFS. Photograph the panel. Do not touch the knobs again. |
-| 1:30-2:00 | **Record `calibration.wav` once** (30 s). It documents the setting and the noise floor. |
-| 2:00-6:45 | **Record `01_main/probe.wav`** (4:45). Watch the recorder peak during the loud static steps near the start; if it clips, stop, lower Gain 3 dB, write it down and restart this file. |
-| 6:45-7:15 | Let the unit rest (the dynamics probe starts with 10 s of rest, but give the cell 30 s after the main probe's last bursts). |
-| 7:15-13:55 | **Record `02_dynamics/probe.wav`** (6:37). Do not touch anything; the long tails are the point. |
-| 13:55-15:00 | Slack: re-record whatever clipped or was interrupted. If time remains, re-record `calibration.wav` (shows drift after 13 minutes of work). |
+| 1:30-2:15 | **Record `calibration.wav` once** (37 s). It documents the setting and the noise floor. |
+| 2:15-7:15 | **Record `01_main/probe.wav`** (4:52). Watch the recorder peak during the loud static steps near the start; if it clips, stop, lower Gain 3 dB, write it down and restart this file. |
+| 7:15-7:45 | Let the unit rest (the dynamics probe starts with 10 s of rest, but give the cell 30 s after the main probe's last bursts). |
+| 7:45-14:29 | **Record `02_dynamics/probe.wav`** (6:44). Do not touch anything; the long tails are the point. |
+| 14:29-15:00 | Slack: re-record whatever clipped or was interrupted. If time remains, re-record `calibration.wav` (shows drift after 13 minutes of work). |
 
 Record each file as its own WAV at 48 kHz, 24 or 32 bit, no normalising,
 trimming or limiting. Start recording before playback and stop after the file
-ends; the analysers find the latency themselves.
+ends; the analysers find the latency themselves (see the markers paragraph above).
 
 Settings sheet (`settings.json` in each capture folder):
 
@@ -79,6 +96,12 @@ fits the release shape.
 From `compressor-lab`, with the captures copied next to their probes:
 
 ```powershell
+# 0. Check the alignment clicks: latency at both ends and clock drift per file.
+#    Exit code 1 means the clicks were not found (recording cut short, wrong file).
+..\..\.venv\Scripts\python.exe -m complens check-markers ..\validation_runs\hardware\la2a_15min\01_main\probe.wav <recorded main.wav>
+..\..\.venv\Scripts\python.exe -m complens check-markers ..\validation_runs\hardware\la2a_15min\02_dynamics\probe.wav <recorded dynamics.wav>
+..\..\.venv\Scripts\python.exe -m complens check-markers ..\validation_runs\hardware\la2a_15min\00_calibration\calibration.wav <recorded calibration.wav>
+
 # 1. Main model (LA-2A control profile, release-inclusive validation)
 ..\..\.venv\Scripts\python.exe -m complens analyze ..\validation_runs\hardware\la2a_15min\01_main\probe.wav <recorded main.wav> --out ..\validation_runs\hardware\la2a_15min\01_main\analysis --export --profile la2a --validate-seconds 0
 
@@ -94,6 +117,16 @@ longer than after the 0.2 s bursts at the same level, or the gap test shows
 slower release after the hard burst, the cell has memory and the opto-dose
 model from `docs/reports/Auto release and optocell models.md` is worth
 building. If not, the release-shape law already covers it.
+
+Reading `check-markers`: the two latencies should agree to a fraction of a
+sample for a clean chain. A drift of a few ppm is normal for two free-running
+clocks (10 ppm is 3 ms, about 140 samples, over the 4:52 main probe); the
+analysers warn when the drift would move the end of the file by more than
+1 ms (about 3.4 ppm over the main probe); below that it does not matter for
+the analysis. A compressor that is working on
+the clicks reshapes them (at -30 dBFS this only happens if the unit is set to compress very low levels), which can bias the
+absolute latency by a few samples; the difference between the start and end
+values, and so the drift, is not affected.
 
 ## Notes
 

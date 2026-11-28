@@ -8,6 +8,7 @@ Run from the compressor-lab directory:
 Writes (mono, 48 kHz, float32):
 
     00_calibration/calibration.wav   1 kHz sine at -18 dBFS RMS (20 s), then 10 s silence
+    00_calibration/calibration.json  manifest (alignment markers)
     01_main/probe.wav + probe.json    the LA-2A main probe (static, knee, attack,
                                       release, sidechain, distortion)
     02_dynamics/probe.wav + dynamics.json
@@ -15,6 +16,10 @@ Writes (mono, 48 kHz, float32):
                                       (fixed input levels -24 / -18 dBFS)
     SESSION.md                        the session plan (copy of
                                       docs/LA2A_15MIN_SESSION.md)
+
+Every file starts and ends with short alignment clicks (complens/markers.py);
+`complens check-markers` measures latency and clock drift from them after the
+session. Pass --no-markers for the plain files.
 
 See docs/LA2A_15MIN_SESSION.md for the playback order and the settings sheet.
 """
@@ -35,6 +40,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "validation"))
 
 from complens.audio import write_wav  # noqa: E402
+from complens.markers import add_markers  # noqa: E402
 from complens.dynamics_probe import DynamicsConfig, write_dynamics_probe  # noqa: E402
 from complens.signals import write_probe  # noqa: E402
 from make_hardware_probes import LA2A  # noqa: E402
@@ -71,19 +77,25 @@ def calibration_tone(level_db: float = -18.0, tone_s: float = 20.0,
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default=str(ROOT.parent / "validation_runs" / "hardware" / "la2a_15min"))
+    ap.add_argument("--no-markers", action="store_true",
+                    help="omit the alignment clicks (default: files carry them)")
     args = ap.parse_args()
     out = Path(args.out)
+    markers = not args.no_markers
 
     cal_dir = out / "00_calibration"
     cal_dir.mkdir(parents=True, exist_ok=True)
     cal = calibration_tone()
+    if markers:
+        cal, cal_man = add_markers(cal, None, SR)
+        (cal_dir / "calibration.json").write_text(json.dumps(cal_man, indent=2), encoding="utf-8")
     write_wav(cal_dir / "calibration.wav", cal, SR, bit_depth=32)
 
-    _, main_json = write_probe(out / "01_main", LA2A)
+    _, main_json = write_probe(out / "01_main", LA2A, markers=markers)
     main_s = json.loads(main_json.read_text())["duration"]
 
     cfg = DynamicsConfig.reduced_preset(**LA2A_DYNAMICS)
-    _, _, man = write_dynamics_probe(out / "02_dynamics", cfg, None)
+    _, _, man = write_dynamics_probe(out / "02_dynamics", cfg, None, markers=markers)
     dyn_s = man["duration"]
 
     sheet = ROOT / "docs" / "LA2A_15MIN_SESSION.md"

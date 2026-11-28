@@ -6,8 +6,9 @@ Run from the compressor-lab directory:
     python validation/make_hardware_probes.py --out ../validation_runs/hardware
 
 This writes the probe WAVs, manifests, and a capture_plan.json with the
-settings for each capture. It does not contact Access Analog or any other
-service.
+settings for each capture. Each probe starts and ends with alignment clicks
+(complens/markers.py; --no-markers for the plain probes). It does not contact
+Access Analog or any other service.
 """
 
 from __future__ import annotations
@@ -138,23 +139,29 @@ CAPTURE_PLAN = {
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT.parent / "validation_runs" / "hardware"))
+    ap.add_argument("--no-markers", action="store_true",
+                    help="omit the alignment clicks (default: probes carry them)")
     ap.add_argument("--plan-only", action="store_true",
                     help="write the capture plan but skip the WAV generation")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    markers = not args.no_markers
 
     for name, cfg in (("la2a", LA2A), ("ssl_bus", SSL_BUS)):
         d = out / name
         if args.plan_only:
             from complens.signals import build_probe
-            _, manifest = build_probe(cfg)
+            audio, manifest = build_probe(cfg)
+            if markers:
+                from complens.markers import add_markers
+                _, manifest = add_markers(audio, manifest, cfg.sample_rate)
             d.mkdir(parents=True, exist_ok=True)
             (d / "probe.json").write_text(json.dumps(manifest, indent=2),
                                           encoding="utf-8")
             duration = manifest["duration"]
         else:
-            wav, manifest_path = write_probe(d, cfg)
+            wav, manifest_path = write_probe(d, cfg, markers=markers)
             duration = json.loads(manifest_path.read_text(encoding="utf-8"))["duration"]
             print(f"wrote {wav}")
         print(f"  {name}: {duration:.1f} s, {cfg.channels} ch, {cfg.sample_rate} Hz")
