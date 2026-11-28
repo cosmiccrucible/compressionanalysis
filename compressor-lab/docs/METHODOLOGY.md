@@ -424,6 +424,23 @@ jointly on the dynamics probe and the main-probe segments:
   attack / release RMSE of both sessions and the train build-up error. Rank by these, not
   by the pseudo-BIC of the objective.
 
+### SSL-style auto release (VCA bus compressor): parallel branches with a max combiner
+
+A G-series style VCA compressor in auto release (`validation_runs/hardware/ssl_mono`) shows the same
+duration memory as an opto cell (0.2 s bursts release in tens of ms plus a small slow part, 2 s and 20 s
+bursts release with a 3-4 s tau) but the sum of weighted branches fits it badly (K=2 sum: 0.86 dB
+dynamics RMSE; K=3 +dose 0.70). The model that fits is two branches combined with max:
+`opto_combine = "max"`, GR = max(fast, slow), both following their own `w_i * target` (w_1 = 1, w_2 about 0.9;
+`opto_fit.make_variant("opto_max", 2)`), fast branch release about 60 ms, slow branch charge about 0.6 s and
+release about 3.4 s. Optional, default-off and bit-identical when off: `opto_combine` ("sum" default),
+`opto_lin_db_s` (extra linear-in-dB release of the slowest branch; did not help on this unit). The level /
+history attack terms do nothing when the attack is below the 1 ms control grid.
+
+Rested-gain check: `fit-opto --rest-from-tails` re-runs analyze-dynamics with g0 taken from the end of the
+15 s tails after short bursts (`dynamics_rest.json`). A slow release leaves the unit compressed at the end of
+the initial rest (here by 1.24 dB), which shifts every GR curve and the t90 values of the slow cells. Check
+the "reference burst not starting from 0" flags of the dynamics report before fitting.
+
 The C++ core, the node format and the HISE export do not support `opto` yet.
 
 ## 7. Sidechain filtering

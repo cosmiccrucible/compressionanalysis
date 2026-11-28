@@ -333,13 +333,16 @@ def cmd_fit_release(args: argparse.Namespace) -> int:
 
 
 def cmd_fit_opto(args: argparse.Namespace) -> int:
-    from .opto_fit import run_fit_opto, run_fit_opto_v2
+    from .opto_fit import run_fit_opto, run_fit_opto_v2, write_rest_analysis
     sdir = Path(args.session)
     for sub_dir in ("01_main", "02_dynamics"):
         if not (sdir / sub_dir).is_dir():
             print(f"error: {sdir}: expected a session folder with 01_main and 02_dynamics",
                   file=sys.stderr)
             return 2
+    if args.rest_from_tails:
+        rc = write_rest_analysis(sdir, scratch=args.scratch)
+        print(f"rest-corrected analysis written: g0 {rc['g0_original_db']:.3f} -> {rc['g0_db']:.3f} dB")
     if args.joint_main:
         if len(args.cross_session) > 1:
             print("error: --joint-main takes at most one --cross-session", file=sys.stderr)
@@ -348,7 +351,7 @@ def cmd_fit_opto(args: argparse.Namespace) -> int:
                               cross_session=args.cross_session[0] if args.cross_session else None,
                               scratch=args.scratch, quick=args.quick, seed=args.seed,
                               workers=args.workers, v1_json=args.v1_json, variants=args.variants,
-                              t90_mu=args.t90_weight)
+                              t90_mu=args.t90_weight, model_name=args.model_name)
         print(f"recommended: {rep['recommended']}")
         for n, r in rep["variants"].items():
             v = r.get("audio", {}).get("s2", {}).get("validation", {})
@@ -358,7 +361,7 @@ def cmd_fit_opto(args: argparse.Namespace) -> int:
         return 0
     rep = run_fit_opto(sdir, out_dir=args.out, cross_sessions=args.cross_session,
                        scratch=args.scratch, validate=not args.no_validate, quick=args.quick,
-                       seed=args.seed, workers=args.workers)
+                       seed=args.seed, workers=args.workers, model_name=args.model_name)
     print(f"recommended: {rep['recommended']}")
     for obj, vs in rep["primary"]["objectives"].items():
         for n, v in vs.items():
@@ -594,6 +597,13 @@ def build_parser() -> argparse.ArgumentParser:
     fo.add_argument("--seed", type=int, default=20261128)
     fo.add_argument("--workers", type=int, default=1,
                     help="processes for the variant fits and the audio-rate checks (default 1)")
+    fo.add_argument("--model-name", default="la2a",
+                    help="name in the output model file model_<name>_opto.json (default la2a)")
+    fo.add_argument("--rest-from-tails", action="store_true",
+                    help="first re-run analyze-dynamics with the rested gain g0 taken from the "
+                         "recovered 15 s tails after short bursts (for slow auto releases that leave "
+                         "the unit compressed after the level reference); writes "
+                         "02_dynamics/analysis/dynamics_rest.json, which the fit then uses")
     fo.add_argument("--joint-main", action="store_true",
                     help="v2: joint fit on the dynamics probe and the main-probe segments with the "
                          "level / history attack and creep variants; writes opto_fit_v2.md/json and "

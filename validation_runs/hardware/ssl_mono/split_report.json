@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "sample_rate": 48000,
+  "channel": 0,
+  "take_samples": 99581440,
+  "pre_s": 0.25,
+  "post_s": 0.25,
+  "files": [
+    {
+      "name": "00_calibration",
+      "found": true,
+      "start_click": 197824.828,
+      "latency_samples": 173824.8275,
+      "latency_end_samples": 173824.8276,
+      "drift_ppm": 0.0,
+      "start_ncc": 0.9999,
+      "end_ncc": 0.9999,
+      "cut_start": 161825,
+      "cut_len": 1804800,
+      "pre_samples": 12000,
+      "post_samples": 12000,
+      "probe_len_samples": 1780800,
+      "output": "..\\validation_runs\\hardware\\ssl_mono\\00_calibration\\recorded.wav",
+      "written": true
+    },
+    {
+      "name": "01_main",
+      "found": true,
+      "start_click": 2021824.827,
+      "latency_samples": 1997824.8275,
+      "latency_end_samples": 1997824.8298,
+      "drift_ppm": 0.0,
+      "start_ncc": 0.9999,
+      "end_ncc": 0.9999,
+      "cut_start": 1985825,
+      "cut_len": 14041200,
+      "pre_samples": 12000,
+      "post_samples": 12000,
+      "probe_len_samples": 14017200,
+      "output": "..\\validation_runs\\hardware\\ssl_mono\\01_main\\recorded.wav",
+      "written": true
+    },
+    {
+      "name": "02_dynamics",
+      "found": true,
+      "start_click": 16229824.827,
+      "latency_samples": 16205824.8274,
+      "latency_end_samples": 16205824.8488,
+      "drift_ppm": 0.001,
+      "start_ncc": 0.9999,
+      "end_ncc": 0.9999,
+      "cut_start": 16193825,
+      "cut_len": 19411201,
+      "pre_samples": 12000,
+      "post_samples": 12000,
+      "probe_len_samples": 19387201,
+      "output": "..\\validation_runs\\hardware\\ssl_mono\\02_dynamics\\recorded.wav",
+      "written": true
+    }
+  ],
+  "order": [
+    "00_calibration",
+    "01_main",
+    "02_dynamics"
+  ],
+  "unassigned": [],
+  "unexplained": []
+}

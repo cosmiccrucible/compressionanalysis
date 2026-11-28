@@ -508,5 +508,161 @@ class MainProbeTests(unittest.TestCase):
         self.assertEqual(len(ev["attack_bursts"]), 1)
 
 
+class OptoMaxCombinerTests(unittest.TestCase):
+    """opto_combine "max": GR is the largest branch state (default "sum" is untouched)."""
+
+    TRUTH = {"attack_ms": 14.0, "tau_r1_ms": 35.0, "w1": 0.8, "tau_c2_ms": 1500.0, "tau_r2_ms": 2200.0,
+             "w2": 0.9}
+
+    def test_default_is_sum_and_invalid_raises(self):
+        self.assertEqual(CompressorParams().opto_combine, "sum")
+        self.assertEqual(CompressorParams.from_dict({"release_mode": "dual"}).opto_combine, "sum")
+        p = opto_params(2)
+        p.opto_combine = "min"
+        with self.assertRaises(ValueError):
+            UniversalCompressor(p, SR, 1)
+
+    def test_max_differs_from_sum_and_is_bounded_by_it(self):
+        x = sine_program([(0.2, -45.0), (1.0, -15.0), (1.0, -45.0)])
+        p = opto_params(2, filters=False)
+        _, g_sum = UniversalCompressor(p, SR, 1).process(x[:, None], record_gr=True)
+        q = opto_params(2, filters=False)
+        q.opto_combine = "max"
+        _, g_max = UniversalCompressor(q, SR, 1).process(x[:, None], record_gr=True)
+        self.assertTrue(np.all(g_max <= g_sum + 1e-12))
+        self.assertGreater(float(np.max(g_sum - g_max)), 1.0)
+        # one branch at weight 1: max equals that single branch
+        r = opto_params(2, filters=False)
+        r.opto_weights = [1.0, 1.0]
+        r.opto_combine = "max"
+        r.opto_charge_ms = [12.0, 12.0]
+        r.opto_release_ms = [30.0, 30.0]
+        s1 = opto_params(2, filters=False)
+        s1.opto_weights = [1.0, 0.0]
+        s1.opto_charge_ms = [12.0, 12.0]
+        s1.opto_release_ms = [30.0, 30.0]
+        _, ga = UniversalCompressor(r, SR, 1).process(x[:, None], record_gr=True)
+        _, gb = UniversalCompressor(s1, SR, 1).process(x[:, None], record_gr=True)
+        self.assertLess(float(np.max(np.abs(ga - gb))), 1e-12)
+
+    def test_closed_form_matches_generic_loop(self):
+        tr = make_trace(probe_like_pieces())
+        static = opto_params(2)
+        static.detector_release_ms = 1e-6
+        sim = of.Sim(tr, static, 0.0)
+        lv = np.repeat(tr.seg_level, tr.seg_n).tolist()
+        for dose in (False, True):
+            v = of.make_variant("opto_max", 2, dose)
+            d = dict(self.TRUTH, k_dose=3.0) if dose else dict(self.TRUTH)
+            p = of.to_params(v, d, static)
+            self.assertEqual(p.opto_combine, "max")
+            ref = simulate_dynamics(lv, p, 1000.0)
+            got = of.predict(v, sim, d)
+            self.assertLess(float(np.max(np.abs(ref - got))), 1e-9, v.name)
+            self.assertGreater(float(np.max(got)), 2.0)
+            dd = of.params_dict(p)
+            for key in d:
+                self.assertAlmostEqual(dd[key], d[key], places=9)
+            self.assertTrue(of.variant_from_params(p).maxc)
+
+    def test_sum_variants_unchanged(self):
+        """The default (sum) predictions do not depend on the new combiner argument."""
+        tr = make_trace(probe_like_pieces())
+        sim = of.Sim(tr, opto_params(2), 0.0)
+        w, tc, tr_ = [0.55, 0.45], [14.0, 1500.0], [35.0, 2200.0]
+        a = of.predict_opto(sim, w, tc, tr_, 2.0)
+        b = of.predict_opto(sim, w, tc, tr_, 2.0, combine_max=False)
+        self.assertTrue(np.array_equal(a, b))
+        self.assertFalse(of.make_variant("opto", 2, True).maxc)
+
+
+class OptoLinearReleaseTests(unittest.TestCase):
+    """opto_lin_db_s: the slowest branch also releases linearly in dB (default 0 = unchanged)."""
+
+    TRUTH = {"attack_ms": 14.0, "tau_r1_ms": 35.0, "w2": 0.45, "tau_c2_ms": 1500.0, "tau_r2_ms": 2200.0,
+             "r_lin_db_s": 1.5}
+
+    def test_default_off_and_validation(self):
+        self.assertEqual(CompressorParams().opto_lin_db_s, 0.0)
+        p = opto_params(2)
+        p.opto_lin_db_s = -1.0
+        with self.assertRaises(ValueError):
+            UniversalCompressor(p, SR, 1)
+        x = sine_program([(0.2, -45.0), (1.0, -15.0), (1.5, -45.0)])
+        _, a = UniversalCompressor(opto_params(2, filters=False), SR, 1).process(x[:, None], record_gr=True)
+        q = opto_params(2, filters=False)
+        q.opto_lin_db_s = 0.0
+        _, b = UniversalCompressor(q, SR, 1).process(x[:, None], record_gr=True)
+        self.assertTrue(np.array_equal(a, b))
+
+    def test_linear_term_releases_faster_and_is_bounded(self):
+        x = sine_program([(0.2, -45.0), (3.0, -15.0), (3.0, -45.0)])
+        p = opto_params(2, filters=False)
+        _, g0 = UniversalCompressor(p, SR, 1).process(x[:, None], record_gr=True)
+        q = opto_params(2, filters=False)
+        q.opto_lin_db_s = 2.0
+        _, g1 = UniversalCompressor(q, SR, 1).process(x[:, None], record_gr=True)
+        self.assertTrue(np.all(g1 >= -1e-12))
+        n_end = int(3.2 * SR)
+        self.assertLess(float(g1[n_end + 2 * SR, 0]), float(g0[n_end + 2 * SR, 0]) - 0.5)
+
+    def test_closed_form_matches_generic_loop(self):
+        tr = make_trace(probe_like_pieces())
+        static = opto_params(2)
+        static.detector_release_ms = 1e-6
+        sim = of.Sim(tr, static, 0.0)
+        lv = np.repeat(tr.seg_level, tr.seg_n).tolist()
+        for kw, extra in (({"dose": False}, {}), ({"dose": True}, {"k_dose": 3.0}),
+                          ({"dose": True, "hist": True, "lvl": True}, {"k_dose": 3.0, "k_hist": 2.0, "k_lvl": 1.5})):
+            v = of.make_variant("opto", 2, lin=True, **kw)
+            d = dict(self.TRUTH, **extra)
+            p = of.to_params(v, d, static)
+            self.assertEqual(p.opto_lin_db_s, 1.5)
+            ref = simulate_dynamics(lv, p, 1000.0)
+            got = of.predict(v, sim, d)
+            self.assertLess(float(np.max(np.abs(ref - got))), 1e-9, v.name)
+            dd = of.params_dict(p)
+            self.assertAlmostEqual(dd["r_lin_db_s"], 1.5, places=9)
+            self.assertTrue(of.variant_from_params(p).lin)
+        v0 = of.make_variant("opto", 2, True)
+        d0 = {k: val for k, val in self.TRUTH.items() if k != "r_lin_db_s"}
+        d0["k_dose"] = 3.0
+        self.assertFalse(v0.lin)
+        a = of.predict(v0, sim, d0)
+        b = of.predict(of.make_variant("opto", 2, True, lin=True), sim, dict(d0, r_lin_db_s=1e-9))
+        self.assertLess(float(np.max(np.abs(a - b))), 1e-6)
+
+
+class OutputNameAndRestTests(unittest.TestCase):
+    def test_model_name_option(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(of, "format_report", return_value="x"):
+            of.write_outputs({}, td, CompressorParams())
+            of.write_outputs({}, Path(td) / "b", CompressorParams(), "ssl")
+            self.assertTrue((Path(td) / "model_la2a_opto.json").exists())
+            self.assertTrue((Path(td) / "opto_fit.md").exists())
+            self.assertTrue((Path(td) / "b" / "model_ssl_opto.json").exists())
+            self.assertFalse((Path(td) / "b" / "model_la2a_opto.json").exists())
+
+    def test_rest_offset_from_short_burst_tails(self):
+        """Median of the last 3 s of tails after short bursts; long-burst tails are ignored."""
+        P = -45.0
+        pieces = [(1.0, -20.0, "reference_tone", "initial"), (6.0, P, "initial_rest", "initial")]
+        for dur in (0.05, 0.2, 0.05, 2.0):
+            pieces += [(dur, -18.0, "ref_burst" if dur == 0.05 else "burst", "matrix"),
+                       (15.0, P, "ref_tail" if dur == 0.05 else "tail", "matrix")]
+        tr = make_trace(pieces)
+        tr.gr[:] = 0.0
+        for k, kind in enumerate(tr.seg_kind):
+            if kind in ("ref_tail", "tail"):
+                a, m = int(tr.seg_i0[k]), int(tr.seg_n[k])
+                tr.gr[a + m - 3000:a + m] = -1.2 if tr.seg_n[k - 1] < 300 else -0.4
+        r = of.estimate_rest_offset_db(tr)
+        self.assertAlmostEqual(r["offset_db"], -1.2, places=9)
+        self.assertEqual(r["n_tails"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

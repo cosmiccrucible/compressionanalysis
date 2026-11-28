@@ -1,0 +1,14 @@
+{
+  "unit": "Audioscape Comp (G-series stereo VCA bus compressor style), mono capture",
+  "session": "ssl_mono (2026-11-28)",
+  "source": "panel screenshot ../panel.png; threshold and attack confirmed by the user",
+  "threshold": "-15 (knob minimum; panel units, relation to dBFS unknown; measured -29 dB peak domain)",
+  "ratio": 4,
+  "attack_ms": 1,
+  "release": "auto",
+  "makeup_db": 0,
+  "sidechain_filter_switch": "unknown from screenshot (S-C toggle)",
+  "compressor": "in",
+  "calibration": "1 kHz -18 dBFS",
+  "notes": "knob positions estimated from the screenshot; take left running after the probes (overrun ignored by split-session)"
+}

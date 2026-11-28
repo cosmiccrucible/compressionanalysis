@@ -1,0 +1,6 @@
+wrote ..\validation_runs\hardware\ssl_mono\02_dynamics\analysis\dynamics.json
+wrote ..\validation_runs\hardware\ssl_mono\02_dynamics\analysis\dynamics_report.md
+warning: initial rest gain drifts 0.72 dB (p95-p5); the unit may not have recovered from the level reference
+warning: no --model: input levels are fixed and the GR depth is unknown; the pilot margin below the threshold could not be verified
+  markers      : latency 11999.83 samples start, 11999.85 end; drift +0.00 ppm (+0.02 samples over the file); confidence 1.00
+cells 13; incomplete recovery: 1; memory flags: 6

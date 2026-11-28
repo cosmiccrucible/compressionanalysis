@@ -1,0 +1,18 @@
+wrote ..\validation_runs\hardware\ssl_mono\01_main\analysis\analysis.json
+wrote ..\validation_runs\hardware\ssl_mono\01_main\analysis\report.html
+  topology     : feedforward
+  detector     : peak
+  threshold    : -28.99 dB (peak)
+  ratio        : 6.50 : 1
+  knee         : 0.00 dB
+  attack       : 0.42 ms
+  release      : 2722.42 ms (dual)
+  sidechain    : lowpass
+  stereo       : max
+  validation   : corr 0.9790, GR RMSE 0.4989 dB
+  markers      : latency 11999.83 samples start, 11999.83 end; drift +0.00 ppm (+0.00 samples over the file); confidence 1.00
+wrote HISE export:
+  cpp: ..\validation_runs\hardware\ssl_mono\01_main\analysis\hise\UniversalCompressor.h
+  snex: ..\validation_runs\hardware\ssl_mono\01_main\analysis\hise\universal_compressor.h
+  xml: ..\validation_runs\hardware\ssl_mono\01_main\analysis\hise\universal_compressor.xml
+  readme: ..\validation_runs\hardware\ssl_mono\01_main\analysis\hise\README.txt

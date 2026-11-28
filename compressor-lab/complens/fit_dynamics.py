@@ -147,6 +147,8 @@ def simulate_dynamics(levels_db: list[float], p: CompressorParams,
     if opto:
         ow, oac, oar, otr0, odose, owref = opto_coeffs(p, rate)
         oext = opto_ext(p, rate)
+        omax = p.opto_combine == "max"
+        olin = max(0.0, float(p.opto_lin_db_s)) / rate
         oy = [0.0] * len(ow)
     for i, lv in enumerate(levels_db):
         lin = 10.0 ** ((float(lv) + level_offset_db) * 0.05)
@@ -158,7 +160,7 @@ def simulate_dynamics(levels_db: list[float], p: CompressorParams,
             det_state = det
         tgt = target_gr(20.0 * math.log10(det) if det > 1e-9 else -180.0, p)
         if opto:
-            gr = opto_step(oy, tgt, ow, oac, oar, otr0, odose, owref, oext)
+            gr = opto_step(oy, tgt, ow, oac, oar, otr0, odose, owref, oext, omax, olin)
         elif mode == "auto" and p.release_fast_ms > 0 and p.release_slow_ms > 0:
             if tgt > gr:
                 fast = a * fast + (1.0 - a) * tgt

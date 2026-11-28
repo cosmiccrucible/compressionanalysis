@@ -147,6 +147,13 @@ class CompressorParams:
     opto_hist_k: float = 0.0
     opto_hist_mid: bool = False
     opto_creep: float = 0.0
+    # opto_combine "max": GR is the largest branch state instead of their sum (the branches
+    # then follow w_i * target with weights that need not sum to 1; SSL-style parallel
+    # fast / slow release). "sum" (default) is the plain recursion, bit-identical.
+    opto_combine: str = "sum"
+    # opto_lin_db_s > 0: the slowest (last) branch also releases linearly in dB, at this rate,
+    # on top of its exponential (the combined law of the single mode); 0 = off, bit-identical.
+    opto_lin_db_s: float = 0.0
     hold_ms: float = 0.0
     threshold_db: float = -20.0
     ratio: float = 4.0
@@ -258,6 +265,10 @@ def opto_branch_count(p: CompressorParams) -> int:
         raise ValueError("opto_hist_k / opto_hist_mid need at least two branches")
     if p.opto_level_k < 0.0 or p.opto_hist_k < 0.0 or p.opto_creep < 0.0:
         raise ValueError("opto_level_k, opto_hist_k and opto_creep must be >= 0")
+    if p.opto_combine not in ("sum", "max"):
+        raise ValueError("opto_combine must be 'sum' or 'max'")
+    if p.opto_lin_db_s < 0.0 or (p.opto_lin_db_s > 0.0 and k < 2):
+        raise ValueError("opto_lin_db_s must be >= 0 and needs at least two branches")
     return k
 
 
@@ -295,8 +306,12 @@ def opto_ext(p: CompressorParams, rate: float) -> Optional[tuple[float, float, f
 
 def opto_step(y: list[float], tgt: float, w: list[float], ac: list[float], ar: list[float],
               tr0: float, dose_k: float, wref: float,
-              ext: Optional[tuple[float, float, float, bool, float]] = None) -> float:
-    """One sample of the opto recursion. Updates ``y`` in place, returns GR (dB)."""
+              ext: Optional[tuple[float, float, float, bool, float]] = None,
+              use_max: bool = False, lin: float = 0.0) -> float:
+    """One sample of the opto recursion. Updates ``y`` in place, returns GR (dB).
+
+    ``use_max`` combines the branches with max instead of the sum (``opto_combine``);
+    ``lin`` (dB per step) is the extra linear release of the last branch (``opto_lin_db_s``)."""
     n = len(y)
     if dose_k > 0.0:
         ar0 = -math.expm1(-1.0 / (tr0 * (1.0 + dose_k * y[n - 1] / wref)))
@@ -311,8 +326,10 @@ def opto_step(y: list[float], tgt: float, w: list[float], ac: list[float], ar: l
                 yi += (t - yi) * ac[i]
             else:
                 yi += (t - yi) * (ar0 if i == 0 else ar[i])
+                if lin > 0.0 and i == n - 1:
+                    yi = max(yi - lin, t)
             y[i] = yi
-            total += yi
+            total = max(total, yi) if use_max else total + yi
         return total
     ta, lvl_k, hist_k, hist_mid, creep = ext
     hf = 1.0 + hist_k * (y[n - 1] / wref) if hist_k > 0.0 else 1.0
@@ -334,8 +351,10 @@ def opto_step(y: list[float], tgt: float, w: list[float], ac: list[float], ar: l
             yi += (t - yi) * a
         else:
             yi += (t - yi) * (ar0 if i == 0 else ar[i])
+            if lin > 0.0 and i == n - 1:
+                yi = max(yi - lin, t)
         y[i] = yi
-        total += yi
+        total = max(total, yi) if use_max else total + yi
     return total
 
 
@@ -420,6 +439,8 @@ class UniversalCompressor:
             (self.opto_w, self.opto_ac, self.opto_ar, self.opto_tr0,
              self.opto_dose, self.opto_wref) = opto_coeffs(p, self.sr)
             self.opto_ext = opto_ext(p, self.sr)
+            self.opto_max = p.opto_combine == "max"
+            self.opto_lin = max(0.0, float(p.opto_lin_db_s)) / self.sr
             if len(self.opto_y[0]) != len(self.opto_w):
                 self.opto_y = [[0.0] * len(self.opto_w) for _ in range(self.channels)]
         self.release_fast_fraction = float(np.clip(p.release_fast_fraction, 0.0, 1.0))
@@ -547,6 +568,8 @@ class UniversalCompressor:
             ow, oac, oar = self.opto_w, self.opto_ac, self.opto_ar
             otr0, odose, owref = self.opto_tr0, self.opto_dose, self.opto_wref
             oext = self.opto_ext
+            omax = self.opto_max
+            olin = self.opto_lin
 
         attack = self.attack_coeff
         one_minus_attack = 1.0 - attack
@@ -640,9 +663,9 @@ class UniversalCompressor:
                 tgt1 = tgt0
 
             if opto:
-                gr0 = opto_step(oy0, tgt0, ow, oac, oar, otr0, odose, owref, oext)
+                gr0 = opto_step(oy0, tgt0, ow, oac, oar, otr0, odose, owref, oext, omax, olin)
                 if ch > 1:
-                    gr1 = opto_step(oy1, tgt1, ow, oac, oar, otr0, odose, owref, oext)
+                    gr1 = opto_step(oy1, tgt1, ow, oac, oar, otr0, odose, owref, oext, omax, olin)
             elif auto:
                 if tgt0 > gr0:
                     gf0 = attack * gf0 + one_minus_attack * tgt0
@@ -840,7 +863,7 @@ class UniversalCompressor:
                     # Optical cell: parallel branches with exposure memory.
                     self.gr[c] = opto_step(self.opto_y[c], tgt, self.opto_w, self.opto_ac,
                                            self.opto_ar, self.opto_tr0, self.opto_dose,
-                                           self.opto_wref, self.opto_ext)
+                                           self.opto_wref, self.opto_ext, self.opto_max, self.opto_lin)
                 elif p.release_mode == "auto" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0:
                     # SSL-style programme-dependent release: two release
                     # states plus a memory of how hard the unit has been

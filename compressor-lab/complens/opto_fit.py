@@ -131,8 +131,14 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
     """
     ddir = Path(session_dir) / "02_dynamics"
     manifest = json.loads((ddir / "dynamics.json").read_text(encoding="utf-8"))
-    apath = Path(dynamics_analysis) if dynamics_analysis else ddir / "analysis" / "dynamics.json"
+    if dynamics_analysis:
+        apath = Path(dynamics_analysis)
+    else:   # a rest-corrected analysis (write_rest_analysis) takes precedence when present
+        apath = ddir / "analysis" / REST_ANALYSIS_NAME
+        if not apath.exists():
+            apath = ddir / "analysis" / "dynamics.json"
     analysis = json.loads(apath.read_text(encoding="utf-8"))
+    g0_key = float(analysis["g0"][str(int(manifest.get("carrier_hz", 1000.0)))]["g0_db"])
     sr = int(manifest["sample_rate"])
     step = sr * DT
     if abs(step - round(step)) > 1e-9:
@@ -149,8 +155,8 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
     if cache is not None and cache.exists():
         z = np.load(cache)
         gr, level = z["gr"], z["level"]
-        if gr.size != n:
-            gr = level = None
+        if gr.size != n or "g0" not in z.files or abs(float(z["g0"]) - g0_key) > 1e-9:
+            gr = level = None   # stale: other length, legacy cache without g0, or another rested gain
     else:
         gr = level = None
     if gr is None:
@@ -189,7 +195,7 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
             s0 = s1
         del probe, proc
         if cache is not None:
-            np.savez_compressed(cache, gr=gr, level=level)
+            np.savez_compressed(cache, gr=gr, level=level, g0=g0_key)
 
     i0 = np.array([int(round((t["start"] - t0) / DT)) for t in table], dtype=np.int64)
     seg_n = np.diff(i0)
@@ -205,6 +211,85 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
                seg_id=[r["id"] for r in rows], analysis=analysis, manifest=manifest)
     _finish_masks(tr)
     return tr
+
+
+REST_ANALYSIS_NAME = "dynamics_rest.json"
+REST_TAIL_S = 3.0
+
+
+def estimate_rest_offset_db(tr: Trace) -> dict[str, Any]:
+    """GR (dB, negative when the unit is above the g0 gain) the trace shows at rest.
+
+    Median over the last ``REST_TAIL_S`` of every 15 s tail that follows a short burst
+    (reference tails after 50 ms bursts and tails of 0.2 s matrix bursts), where the unit has
+    had the longest time to recover. A value far from 0 means g0 (taken from the initial
+    rest after the level reference) was measured while the unit was still compressed.
+    """
+    vals = []
+    n_tail = int(round(REST_TAIL_S / DT))
+    for k, kind in enumerate(tr.seg_kind):
+        if kind not in ("ref_tail", "tail") or int(tr.seg_n[k]) < 4 * n_tail:
+            continue
+        if kind == "tail" and k > 0 and int(tr.seg_n[k - 1]) * DT > 0.25:
+            continue            # long bursts leave a slower, still decaying tail
+        if tr.seg_group[k] not in ("matrix", "carrier", None):
+            continue
+        a, m = int(tr.seg_i0[k]), int(tr.seg_n[k])
+        g = tr.gr[a + m - n_tail:a + m]
+        g = g[np.isfinite(g)]
+        if g.size:
+            vals.append(float(np.median(g)))
+    if not vals:
+        raise ValueError("no short-burst tails to estimate the rested gain from")
+    return {"offset_db": float(np.median(vals)), "n_tails": len(vals), "values_db": vals}
+
+
+def write_rest_analysis(session_dir: str | Path, scratch: Optional[str | Path] = None,
+                        offset_db: Optional[float] = None, log: Callable[[str], None] = print
+                        ) -> dict[str, Any]:
+    """Re-run analyze-dynamics with the rested gain taken from the recovered tails.
+
+    The tool takes g0 from the end of the initial rest, which follows the 1 kHz level
+    reference; a slow auto release (SSL) leaves the unit compressed there. The corrected
+    g0 is ``g0 - offset`` (offset = GR the long tails show, ``estimate_rest_offset_db``).
+    Writes ``02_dynamics/analysis/dynamics_rest.json`` (same content as dynamics.json plus
+    a ``rest_correction`` entry) which ``build_trace`` then prefers.
+    """
+    from . import dynamics as dyn
+    sdir = Path(session_dir)
+    ddir = sdir / "02_dynamics"
+    base = ddir / "analysis" / "dynamics.json"
+    old = json.loads(base.read_text(encoding="utf-8"))
+    carrier = float(json.loads((ddir / "dynamics.json").read_text(encoding="utf-8")).get("carrier_hz", 1000.0))
+    g0_old = float(old["g0"][str(int(carrier))]["g0_db"])
+    info: dict[str, Any] = {}
+    if offset_db is None:
+        tr = build_trace(sdir, sdir.name + "_orig", scratch, dynamics_analysis=base)
+        info = estimate_rest_offset_db(tr)
+        offset_db = info["offset_db"]
+    g0_new = g0_old - float(offset_db)
+    log(f"rested gain: g0 {g0_old:.4f} -> {g0_new:.4f} dB (tails show GR {offset_db:.3f} dB)")
+    orig_g0 = dyn._g0
+
+    def patched(ctx, seg, c, mode="tail", skip_s=2.0):
+        g, inf = orig_g0(ctx, seg, c, mode, skip_s)
+        return (g0_new, inf) if abs(c - carrier) < 1.0 else (g, inf)
+
+    dyn._g0 = patched
+    try:
+        res = dyn.analyze_dynamics(ddir / "probe.wav", ddir / "recorded.wav", ddir / "dynamics.json",
+                                   g0_mode=old.get("g0_mode", "tail"), channel=int(old.get("channel", 0)))
+    finally:
+        dyn._g0 = orig_g0
+    res["rest_correction"] = {"g0_original_db": g0_old, "g0_db": g0_new, "offset_db": float(offset_db),
+                              "method": "median of the last 3 s of tails after bursts <= 0.2 s",
+                              **{k: v for k, v in info.items() if k != "offset_db"}}
+    (ddir / "analysis" / REST_ANALYSIS_NAME).write_text(json.dumps(res, indent=1), encoding="utf-8")
+    rep = dyn.write_report(res)
+    note = (f"> Rest-corrected analysis: g0 {g0_old:.3f} -> {g0_new:.3f} dB (the unit shows GR "
+            f"{offset_db:.3f} dB at the end of 15 s tails after short bursts; see `write_rest_analysis`).\n\n")
+    (ddir / "analysis" / "dynamics_rest_report.md").write_text(note + rep, encoding="utf-8")
+    return res["rest_correction"]
 
 
 def _finish_masks(tr: Trace) -> None:
@@ -326,9 +411,22 @@ def _charge0(y0: float, t: float, ta: float, c_lvl: float, fh: Optional[np.ndarr
     return out
 
 
+def _release_seg(t: float, y0: float, m1: np.ndarray, inv: float, kk: float) -> np.ndarray:
+    """Exponential release towards ``t`` from ``y0``; ``kk`` > 0 adds the linear-in-dB term of
+    the combined law (exact for ``opto_step``: y <- t + (y - t) c - lin, clamped at ``t``)."""
+    if kk > 0.0:
+        return t + np.maximum((y0 - t + kk) * np.exp(-m1 * inv) - kk, 0.0)
+    return t + (y0 - t) * np.exp(-m1 * inv)
+
+
+def _lin_kk(lin_db_s: float, tau_steps: float) -> float:
+    """Closed-form constant of the linear release term for a branch with ``tau_steps``."""
+    return lin_db_s * DT / (-math.expm1(-1.0 / tau_steps)) if lin_db_s > 0.0 else 0.0
+
+
 def predict_opto_ext(sim: Sim, w: list[float], tc: list[float], tr: list[float], k_dose: float = 0.0,
                      k_lvl: float = 0.0, k_hist: float = 0.0, hist_mid: bool = False,
-                     creep: float = 0.0) -> np.ndarray:
+                     creep: float = 0.0, combine_max: bool = False, lin_db_s: float = 0.0) -> np.ndarray:
     """K-branch opto GR with the optional attack refinements (level, history, creep).
 
     Exact for the discrete recursion of ``model.opto_step`` at 1 kHz (see ``_charge0``).
@@ -344,6 +442,7 @@ def predict_opto_ext(sim: Sim, w: list[float], tc: list[float], tr: list[float],
     wref = max(w[last] * OPTO_DOSE_REF_DB, 1e-6)
     c_lvl = k_lvl / OPTO_DOSE_REF_DB
     need_m = k_dose > 0.0 or k_hist > 0.0
+    kk_lin = _lin_kk(lin_db_s, _tau_steps(tr[last]))
     for s in range(len(sim.i0)):
         n = int(sim.cnt[s])
         u = float(sim.u[s])
@@ -353,8 +452,10 @@ def predict_opto_ext(sim: Sim, w: list[float], tc: list[float], tr: list[float],
         tk = w[last] * u * (1.0 + creep)
         yk_before = None
         if need_m:
-            inv = inv_c[last] if tk > yk0 else inv_r[last]
-            yk_before = tk + (yk0 - tk) * np.exp(-sim.m[:n] * inv)
+            if tk > yk0:
+                yk_before = tk + (yk0 - tk) * np.exp(-sim.m[:n] * inv_c[last])
+            else:
+                yk_before = _release_seg(tk, yk0, sim.m[:n], inv_r[last], kk_lin)
         fh = (1.0 + k_hist * yk_before / wref) if k_hist > 0.0 else None
         for i in range(kk):
             t = tk if i == last else w[i] * u
@@ -370,19 +471,26 @@ def predict_opto_ext(sim: Sim, w: list[float], tc: list[float], tr: list[float],
                 eff = tr0 * (1.0 + k_dose * yk_before / wref)
                 yi = t + (y0 - t) * np.exp(-np.cumsum(1.0 / eff))
             else:
-                yi = t + (y0 - t) * np.exp(-m1 * inv_r[i])
+                yi = _release_seg(t, y0, m1, inv_r[i], kk_lin if i == last else 0.0)
             y[i] = yi[-1]
-            total += yi
+            if combine_max:
+                np.maximum(total, yi, out=total)
+            else:
+                total += yi
         out[sim.i0[s]:sim.i0[s] + n] = total
     return out
 
 
 def predict_opto(sim: Sim, w: list[float], tc: list[float], tr: list[float],
                  k_dose: float = 0.0, k_lvl: float = 0.0, k_hist: float = 0.0,
-                 hist_mid: bool = False, creep: float = 0.0) -> np.ndarray:
-    """K-branch opto GR for every grid step (tc[0] is the attack time constant, ms)."""
-    if k_lvl > 0.0 or k_hist > 0.0 or hist_mid or creep > 0.0:
-        return predict_opto_ext(sim, w, tc, tr, k_dose, k_lvl, k_hist, hist_mid, creep)
+                 hist_mid: bool = False, creep: float = 0.0, combine_max: bool = False,
+                 lin_db_s: float = 0.0) -> np.ndarray:
+    """K-branch opto GR for every grid step (tc[0] is the attack time constant, ms).
+
+    ``combine_max``: GR is the largest branch state instead of their sum."""
+    if k_lvl > 0.0 or k_hist > 0.0 or hist_mid or creep > 0.0 or lin_db_s > 0.0:
+        return predict_opto_ext(sim, w, tc, tr, k_dose, k_lvl, k_hist, hist_mid, creep, combine_max,
+                                lin_db_s)
     kk = len(w)
     out = np.empty(sim.n, dtype=np.float64)
     y = np.zeros(kk)
@@ -390,6 +498,7 @@ def predict_opto(sim: Sim, w: list[float], tc: list[float], tr: list[float],
     inv_r = [1.0 / _tau_steps(t) for t in tr]
     tr0 = _tau_steps(tr[0])
     wref = max(w[kk - 1] * OPTO_DOSE_REF_DB, 1e-6)
+    last, kk_lin = kk - 1, 0.0        # lin_db_s > 0 goes through predict_opto_ext
     for s in range(len(sim.i0)):
         n = int(sim.cnt[s])
         u = float(sim.u[s])
@@ -410,9 +519,12 @@ def predict_opto(sim: Sim, w: list[float], tc: list[float], tr: list[float],
                 eff = tr0 * (1.0 + k_dose * yk_before / wref)
                 yi = t + (y0 - t) * np.exp(-np.cumsum(1.0 / eff))
             else:
-                yi = t + (y0 - t) * np.exp(-m1 * inv_r[i])
+                yi = _release_seg(t, y0, m1, inv_r[i], kk_lin if i == last else 0.0)
             y[i] = yi[-1]
-            total += yi
+            if combine_max:
+                np.maximum(total, yi, out=total)
+            else:
+                total += yi
         out[sim.i0[s]:sim.i0[s] + n] = total
     return out
 
@@ -487,6 +599,8 @@ class Variant:
     hist: bool = False              # history-dependent attack (k_hist)
     creep: bool = False             # plateau creep of the slowest branch (c_creep)
     mid: bool = False               # history factor also on the middle branches' charge
+    maxc: bool = False              # GR = max of the branch states (opto_combine "max"), K = 2 only
+    lin: bool = False               # extra linear-in-dB release of the slowest branch (r_lin_db_s)
     names: list[str] = field(default_factory=list)
     lo: list[float] = field(default_factory=list)
     hi: list[float] = field(default_factory=list)
@@ -497,11 +611,22 @@ class Variant:
 
 
 def make_variant(kind: str, k: int = 2, dose: bool = False, lvl: bool = False, hist: bool = False,
-                 creep: bool = False, mid: bool = False) -> Variant:
-    """Parameter names and (natural-unit) bounds; the optimiser works on their logs."""
+                 creep: bool = False, mid: bool = False, lin: bool = False) -> Variant:
+    """Parameter names and (natural-unit) bounds; the optimiser works on their logs.
+
+    ``kind`` "opto_max" is the K = 2 opto variant with the max combiner (free branch weights
+    w1, w2 <= 1 instead of 1 - w2, w2)."""
     spec: list[tuple[str, float, float]]
+    maxc = kind == "opto_max"
+    if maxc:
+        if k != 2 or lvl or hist or creep or mid:
+            raise ValueError("opto_max supports K = 2 with at most the dose term")
+        kind = "opto"
     if kind == "opto":
-        if k == 2:
+        if maxc:
+            spec = [("attack_ms", 1.0, 200.0), ("tau_r1_ms", 5.0, 150.0), ("w1", 0.05, 1.0),
+                    ("tau_c2_ms", 1.0, 30000.0), ("tau_r2_ms", 100.0, 30000.0), ("w2", 0.05, 1.0)]
+        elif k == 2:
             spec = [("attack_ms", 1.0, 200.0), ("tau_r1_ms", 5.0, 150.0), ("w2", 0.02, 0.95),
                     ("tau_c2_ms", 1.0, 30000.0), ("tau_r2_ms", 100.0, 30000.0)]
         elif k == 3:
@@ -520,11 +645,14 @@ def make_variant(kind: str, k: int = 2, dose: bool = False, lvl: bool = False, h
             spec.append(("k_hist", 1e-3, 50.0))
         if creep:
             spec.append(("c_creep", 1e-3, 1.0))
+        if lin:
+            spec.append(("r_lin_db_s", 0.05, 100.0))
         if mid and not hist:
             raise ValueError("mid needs hist")
-        name = (f"opto K={k}" + (" +dose" if dose else "") + (" +lvl" if lvl else "")
-                + (" +hist" if hist else "") + (" +histmid" if mid else "") + (" +creep" if creep else ""))
-        return Variant(name, "opto", k, dose, lvl, hist, creep, mid, [s[0] for s in spec],
+        name = (f"opto K={k}" + (" max" if maxc else "") + (" +dose" if dose else "") + (" +lvl" if lvl else "")
+                + (" +hist" if hist else "") + (" +histmid" if mid else "") + (" +creep" if creep else "")
+                + (" +lin" if lin else ""))
+        return Variant(name, "opto", k, dose, lvl, hist, creep, mid, maxc, lin, [s[0] for s in spec],
                        [math.log(s[1]) for s in spec], [math.log(s[2]) for s in spec])
     if kind == "single":
         spec = [("attack_ms", 1.0, 300.0), ("release_ms", 5.0, 20000.0)]
@@ -538,7 +666,7 @@ def make_variant(kind: str, k: int = 2, dose: bool = False, lvl: bool = False, h
         name = "dual (fast/slow, shared attack)"
     else:
         raise ValueError(kind)
-    return Variant(name, kind, 1, False, False, False, False, False, [s[0] for s in spec],
+    return Variant(name, kind, 1, False, False, False, False, False, False, False, [s[0] for s in spec],
                    [math.log(s[1]) for s in spec], [math.log(s[2]) for s in spec])
 
 
@@ -548,7 +676,11 @@ def unpack(v: Variant, x: np.ndarray) -> dict[str, float]:
 
 def opto_branches(v: Variant, d: dict[str, float]) -> tuple[list[float], list[float], list[float]]:
     """(weights, charge_ms, release_ms) of an opto variant from its parameter dict."""
-    if v.k == 2:
+    if v.maxc:
+        w = [d["w1"], d["w2"]]
+        tc = [d["attack_ms"], d["tau_c2_ms"]]
+        tr = [d["tau_r1_ms"], d["tau_r2_ms"]]
+    elif v.k == 2:
         w = [1.0 - d["w2"], d["w2"]]
         tc = [d["attack_ms"], d["tau_c2_ms"]]
         tr = [d["tau_r1_ms"], d["tau_r2_ms"]]
@@ -565,7 +697,8 @@ def predict(v: Variant, sim: Sim, d: dict[str, float]) -> np.ndarray:
     if v.kind == "opto":
         w, tc, tr = opto_branches(v, d)
         return predict_opto(sim, w, tc, tr, d.get("k_dose", 0.0), d.get("k_lvl", 0.0),
-                            d.get("k_hist", 0.0), v.mid, d.get("c_creep", 0.0))
+                            d.get("k_hist", 0.0), v.mid, d.get("c_creep", 0.0), v.maxc,
+                            d.get("r_lin_db_s", 0.0))
     if v.kind == "single":
         return predict_opto(sim, [1.0], [d["attack_ms"]], [d["release_ms"]], 0.0)
     if v.kind == "combined":
@@ -589,6 +722,8 @@ def to_params(v: Variant, d: dict[str, float], base: CompressorParams) -> Compre
         p.opto_hist_k = float(d.get("k_hist", 0.0))
         p.opto_hist_mid = bool(v.mid)
         p.opto_creep = float(d.get("c_creep", 0.0))
+        p.opto_combine = "max" if v.maxc else "sum"
+        p.opto_lin_db_s = float(d.get("r_lin_db_s", 0.0))
         p.release_taus_ms = []
         p.release_lin_db_s = 0.0
     elif v.kind in ("single", "combined"):
@@ -1377,8 +1512,9 @@ def main_control_rate_agreement(p: CompressorParams, mt: MainTrace, probe_wav: s
 def variant_from_params(p: CompressorParams) -> Variant:
     """The Variant (structure flags) that describes an opto CompressorParams."""
     k = len(p.opto_weights)
-    return make_variant("opto", k, p.opto_dose_k > 0.0, p.opto_level_k > 0.0, p.opto_hist_k > 0.0,
-                        p.opto_creep > 0.0, bool(p.opto_hist_mid) and p.opto_hist_k > 0.0)
+    return make_variant("opto_max" if p.opto_combine == "max" else "opto", k, p.opto_dose_k > 0.0, p.opto_level_k > 0.0, p.opto_hist_k > 0.0,
+                        p.opto_creep > 0.0, bool(p.opto_hist_mid) and p.opto_hist_k > 0.0,
+                        p.opto_lin_db_s > 0.0)
 
 
 def params_dict(p: CompressorParams) -> dict[str, float]:
@@ -1386,7 +1522,10 @@ def params_dict(p: CompressorParams) -> dict[str, float]:
     w = list(p.opto_weights)
     k = len(w)
     d: dict[str, float] = {"attack_ms": float(p.attack_ms), "tau_r1_ms": float(p.opto_release_ms[0])}
-    if k == 2:
+    if p.opto_combine == "max":
+        d.update({"w1": w[0], "w2": w[1], "tau_c2_ms": float(p.opto_charge_ms[1]),
+                  "tau_r2_ms": float(p.opto_release_ms[1])})
+    elif k == 2:
         d.update({"w2": w[1], "tau_c2_ms": float(p.opto_charge_ms[1]), "tau_r2_ms": float(p.opto_release_ms[1])})
     else:
         d.update({"f2": w[1] / max(1.0 - w[2], 1e-12), "tau_c2_ms": float(p.opto_charge_ms[1]),
@@ -1400,6 +1539,8 @@ def params_dict(p: CompressorParams) -> dict[str, float]:
         d["k_hist"] = float(p.opto_hist_k)
     if p.opto_creep > 0.0:
         d["c_creep"] = float(p.opto_creep)
+    if p.opto_lin_db_s > 0.0:
+        d["r_lin_db_s"] = float(p.opto_lin_db_s)
     return d
 
 
@@ -1693,11 +1834,12 @@ def format_report(rep: dict[str, Any]) -> str:
     return "\n".join(L) + "\n"
 
 
-def write_outputs(rep: dict[str, Any], out_dir: str | Path, model: CompressorParams) -> list[Path]:
+def write_outputs(rep: dict[str, Any], out_dir: str | Path, model: CompressorParams,
+                  model_name: str = "la2a") -> list[Path]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     paths = []
-    mp = out / "model_la2a_opto.json"
+    mp = out / f"model_{model_name}_opto.json"
     mp.write_text(json.dumps(model.to_dict(), indent=2), encoding="utf-8")
     paths.append(mp)
     jp = out / "opto_fit.json"
@@ -1712,7 +1854,8 @@ def write_outputs(rep: dict[str, Any], out_dir: str | Path, model: CompressorPar
 def run_fit_opto(session_dir: str | Path, out_dir: Optional[str | Path] = None,
                  cross_sessions: Optional[list[str | Path]] = None, scratch: Optional[str | Path] = None,
                  validate: bool = True, quick: bool = False, seed: int = 20261128,
-                 workers: int = 1, log: Callable[[str], None] = print) -> dict[str, Any]:
+                 workers: int = 1, model_name: str = "la2a",
+                 log: Callable[[str], None] = print) -> dict[str, Any]:
     """Whole analysis: fit variants on session_dir, cross-session check, joint refit, validation.
 
     workers > 1 runs the variant fits and the (slow, audio-rate) checks in a process pool.
@@ -1741,7 +1884,7 @@ def run_fit_opto(session_dir: str | Path, out_dir: Optional[str | Path] = None,
     var = make_variant(rv["kind"], rv["k"], rv["dose"])
     d = rv["params"]
     model = to_params(var, d, static)
-    model.name = "la2a_opto"
+    model.name = f"{model_name}_opto"
     log(f"recommended: {rec} ({obj})")
 
     traces = [tr]
@@ -1796,7 +1939,7 @@ def run_fit_opto(session_dir: str | Path, out_dir: Optional[str | Path] = None,
             jr["main_probe_validation"] = {t.name: out2[2 * i] for i, t in enumerate(traces)}
             jr["main_probe_release"] = {t.name: out2[2 * i + 1] for i, t in enumerate(traces)}
         rep["joint"] = jr
-    write_outputs(rep, out_dir, model)
+    write_outputs(rep, out_dir, model, model_name)
     return rep
 
 
@@ -1988,7 +2131,8 @@ def run_fit_opto_v2(session_dir: str | Path, out_dir: Optional[str | Path] = Non
                     quick: bool = False, seed: int = 20261128, workers: int = 1,
                     v1_json: Optional[str | Path] = None, v1_model: Optional[str | Path] = None,
                     variants: Optional[list[str]] = None, write: bool = True, t90_mu: float = T90_MU,
-                    audio_workers: int = AUDIO_WORKERS, log: Callable[[str], None] = print) -> dict[str, Any]:
+                    audio_workers: int = AUDIO_WORKERS, model_name: str = "la2a",
+                    log: Callable[[str], None] = print) -> dict[str, Any]:
     """Joint fit of the refined opto variants (dynamics probe + main-probe segments).
 
     Writes ``opto_fit_v2.json`` / ``opto_fit_v2.md`` and the recommended model
@@ -2110,23 +2254,23 @@ def run_fit_opto_v2(session_dir: str | Path, out_dir: Optional[str | Path] = Non
     rep["validation_segments"] = {"original (dual, memoryless)": ag[2], v1name: ag[3], rec: ag[4]}
     rep["seconds_total"] = time.time() - t_all
     if write:
-        write_outputs_v2(rep, out_dir, models[rec]["s2"], models[v1name]["s2"])
+        write_outputs_v2(rep, out_dir, models[rec]["s2"], models[v1name]["s2"], model_name)
     return rep
 
 
 def write_outputs_v2(rep: dict[str, Any], out_dir: str | Path, model: CompressorParams,
-                     v1_model: CompressorParams) -> list[Path]:
+                     v1_model: CompressorParams, model_name: str = "la2a") -> list[Path]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     paths = []
-    mp = out / "model_la2a_opto.json"
-    v1p = out / "model_la2a_opto_v1.json"
+    mp = out / f"model_{model_name}_opto.json"
+    v1p = out / f"model_{model_name}_opto_v1.json"
     if mp.exists() and not v1p.exists():
         v1p.write_text(mp.read_text(encoding="utf-8"), encoding="utf-8")
     elif not v1p.exists():
         v1p.write_text(json.dumps(v1_model.to_dict(), indent=2), encoding="utf-8")
     model = copy.deepcopy(model)
-    model.name = "la2a_opto"
+    model.name = f"{model_name}_opto"
     mp.write_text(json.dumps(model.to_dict(), indent=2), encoding="utf-8")
     paths += [mp, v1p]
     jp = out / "opto_fit_v2.json"
@@ -2360,7 +2504,8 @@ def format_report_v2(rep: dict[str, Any]) -> str:
 
 def finalize_v2(report_json: str | Path, session_dir: str | Path, cross_session: Optional[str | Path],
                 out_dir: str | Path, scratch: Optional[str | Path] = None, workers: int = 1,
-                audio_workers: int = AUDIO_WORKERS, log: Callable[[str], None] = print) -> dict[str, Any]:
+                audio_workers: int = AUDIO_WORKERS, model_name: str = "la2a",
+                log: Callable[[str], None] = print) -> dict[str, Any]:
     """Re-apply the recommendation rule to a saved ``opto_fit_v2.json`` (e.g. after changing the
     rule), re-run the audio-rate checks that depend on the recommended model and write the
     outputs (report, json, recommended model) to ``out_dir``."""
@@ -2380,7 +2525,7 @@ def finalize_v2(report_json: str | Path, session_dir: str | Path, cross_session:
     def model_of(name: str) -> CompressorParams:
         r = rows[name]
         if name == v1name:
-            return load_params(sdir / "model_la2a_opto_v1.json")
+            return load_params(sdir / f"model_{model_name}_opto_v1.json")
         vv = make_variant("opto", 3, **r["fit"]["flags"])
         return to_params(vv, r["control"]["params"], static)
 
@@ -2392,5 +2537,5 @@ def finalize_v2(report_json: str | Path, session_dir: str | Path, cross_session:
     ag = _pmap(min(workers, audio_workers), jobs)
     rep["agreement"] = {"dynamics": ag[0], "main": ag[1]}
     rep["validation_segments"] = {"original (dual, memoryless)": ag[2], v1name: ag[3], rec: ag[4]}
-    write_outputs_v2(rep, out_dir, rp, v1p)
+    write_outputs_v2(rep, out_dir, rp, v1p, model_name)
     return rep
