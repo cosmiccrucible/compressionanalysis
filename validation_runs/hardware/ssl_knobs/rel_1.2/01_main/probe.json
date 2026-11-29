@@ -1,0 +1,1055 @@
+{
+  "version": 1,
+  "kind": "complens_probe",
+  "sample_rate": 48000,
+  "channels": 1,
+  "seed": 20261102,
+  "duration": 292.025,
+  "lead_in_s": 1.0,
+  "segments": [
+    {
+      "id": "align_marker_start_a",
+      "kind": "align_marker",
+      "start": 0.4995,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_a",
+      "center_sample": 24000
+    },
+    {
+      "id": "align_marker_start_b",
+      "kind": "align_marker",
+      "start": 0.5395,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_b",
+      "center_sample": 25920
+    },
+    {
+      "id": "lead_in_000",
+      "kind": "lead_in",
+      "start": 5.54,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "sync_noise_001",
+      "kind": "sync_noise",
+      "start": 6.54,
+      "duration": 1.0,
+      "level_db": -30.0
+    },
+    {
+      "id": "gap_002",
+      "kind": "gap",
+      "start": 7.54,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "reference_tone_003",
+      "kind": "reference_tone",
+      "start": 7.74,
+      "duration": 1.0,
+      "level_db": -20.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_004",
+      "kind": "gap",
+      "start": 8.74,
+      "duration": 0.3,
+      "level_db": null
+    },
+    {
+      "id": "static_step_005",
+      "kind": "static_step",
+      "start": 9.04,
+      "duration": 8.0,
+      "level_db": -48.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "up"
+    },
+    {
+      "id": "gap_006",
+      "kind": "gap",
+      "start": 17.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_007",
+      "kind": "static_step",
+      "start": 19.04,
+      "duration": 8.0,
+      "level_db": -40.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "up"
+    },
+    {
+      "id": "gap_008",
+      "kind": "gap",
+      "start": 27.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_009",
+      "kind": "static_step",
+      "start": 29.04,
+      "duration": 8.0,
+      "level_db": -32.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "up"
+    },
+    {
+      "id": "gap_010",
+      "kind": "gap",
+      "start": 37.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_011",
+      "kind": "static_step",
+      "start": 39.04,
+      "duration": 8.0,
+      "level_db": -24.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "up"
+    },
+    {
+      "id": "gap_012",
+      "kind": "gap",
+      "start": 47.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_013",
+      "kind": "static_step",
+      "start": 49.04,
+      "duration": 8.0,
+      "level_db": -16.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "up"
+    },
+    {
+      "id": "gap_014",
+      "kind": "gap",
+      "start": 57.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_015",
+      "kind": "static_step",
+      "start": 59.04,
+      "duration": 8.0,
+      "level_db": -8.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "up"
+    },
+    {
+      "id": "gap_016",
+      "kind": "gap",
+      "start": 67.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_017",
+      "kind": "static_step",
+      "start": 69.04,
+      "duration": 8.0,
+      "level_db": -4.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "up"
+    },
+    {
+      "id": "gap_018",
+      "kind": "gap",
+      "start": 77.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_019",
+      "kind": "static_step",
+      "start": 79.04,
+      "duration": 8.0,
+      "level_db": -4.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "down"
+    },
+    {
+      "id": "gap_020",
+      "kind": "gap",
+      "start": 87.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_021",
+      "kind": "static_step",
+      "start": 89.04,
+      "duration": 8.0,
+      "level_db": -8.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "down"
+    },
+    {
+      "id": "gap_022",
+      "kind": "gap",
+      "start": 97.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_023",
+      "kind": "static_step",
+      "start": 99.04,
+      "duration": 8.0,
+      "level_db": -16.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "down"
+    },
+    {
+      "id": "gap_024",
+      "kind": "gap",
+      "start": 107.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_025",
+      "kind": "static_step",
+      "start": 109.04,
+      "duration": 8.0,
+      "level_db": -24.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "down"
+    },
+    {
+      "id": "gap_026",
+      "kind": "gap",
+      "start": 117.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_027",
+      "kind": "static_step",
+      "start": 119.04,
+      "duration": 8.0,
+      "level_db": -32.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "down"
+    },
+    {
+      "id": "gap_028",
+      "kind": "gap",
+      "start": 127.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_029",
+      "kind": "static_step",
+      "start": 129.04,
+      "duration": 8.0,
+      "level_db": -40.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "down"
+    },
+    {
+      "id": "gap_030",
+      "kind": "gap",
+      "start": 137.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_031",
+      "kind": "static_step",
+      "start": 139.04,
+      "duration": 8.0,
+      "level_db": -48.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine",
+      "direction": "down"
+    },
+    {
+      "id": "gap_032",
+      "kind": "gap",
+      "start": 147.04,
+      "duration": 2.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_033",
+      "kind": "knee_step",
+      "start": 149.04,
+      "duration": 2.0,
+      "level_db": -32.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_034",
+      "kind": "gap",
+      "start": 151.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_035",
+      "kind": "knee_step",
+      "start": 152.04,
+      "duration": 2.0,
+      "level_db": -30.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_036",
+      "kind": "gap",
+      "start": 154.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_037",
+      "kind": "knee_step",
+      "start": 155.04,
+      "duration": 2.0,
+      "level_db": -28.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_038",
+      "kind": "gap",
+      "start": 157.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_039",
+      "kind": "knee_step",
+      "start": 158.04,
+      "duration": 2.0,
+      "level_db": -26.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_040",
+      "kind": "gap",
+      "start": 160.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_041",
+      "kind": "knee_step",
+      "start": 161.04,
+      "duration": 2.0,
+      "level_db": -24.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_042",
+      "kind": "gap",
+      "start": 163.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_043",
+      "kind": "knee_step",
+      "start": 164.04,
+      "duration": 2.0,
+      "level_db": -22.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_044",
+      "kind": "gap",
+      "start": 166.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_045",
+      "kind": "knee_step",
+      "start": 167.04,
+      "duration": 2.0,
+      "level_db": -20.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_046",
+      "kind": "gap",
+      "start": 169.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_047",
+      "kind": "knee_step",
+      "start": 170.04,
+      "duration": 2.0,
+      "level_db": -18.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_048",
+      "kind": "gap",
+      "start": 172.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_049",
+      "kind": "knee_step",
+      "start": 173.04,
+      "duration": 2.0,
+      "level_db": -16.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_050",
+      "kind": "gap",
+      "start": 175.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_051",
+      "kind": "knee_step",
+      "start": 176.04,
+      "duration": 2.0,
+      "level_db": -14.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_052",
+      "kind": "gap",
+      "start": 178.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "knee_step_053",
+      "kind": "knee_step",
+      "start": 179.04,
+      "duration": 2.0,
+      "level_db": -12.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_054",
+      "kind": "gap",
+      "start": 181.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "crest_055",
+      "kind": "crest",
+      "start": 182.04,
+      "duration": 0.9,
+      "level_db": -18.0,
+      "waveform": "sine",
+      "rms_db": -18.0,
+      "freq_hz": 1000.0
+    },
+    {
+      "id": "gap_056",
+      "kind": "gap",
+      "start": 182.94,
+      "duration": 0.3,
+      "level_db": null
+    },
+    {
+      "id": "crest_057",
+      "kind": "crest",
+      "start": 183.24,
+      "duration": 0.9,
+      "level_db": -18.0,
+      "waveform": "triangle",
+      "rms_db": -18.0,
+      "freq_hz": 1000.0
+    },
+    {
+      "id": "gap_058",
+      "kind": "gap",
+      "start": 184.14,
+      "duration": 0.3,
+      "level_db": null
+    },
+    {
+      "id": "crest_059",
+      "kind": "crest",
+      "start": 184.44,
+      "duration": 0.9,
+      "level_db": -18.0,
+      "waveform": "square",
+      "rms_db": -18.0,
+      "freq_hz": 1000.0
+    },
+    {
+      "id": "gap_060",
+      "kind": "gap",
+      "start": 185.34,
+      "duration": 0.3,
+      "level_db": null
+    },
+    {
+      "id": "crest_061",
+      "kind": "crest",
+      "start": 185.64,
+      "duration": 0.9,
+      "level_db": -18.0,
+      "waveform": "two_tone",
+      "rms_db": -18.0,
+      "freq_hz": 1000.0
+    },
+    {
+      "id": "gap_062",
+      "kind": "gap",
+      "start": 186.54,
+      "duration": 0.3,
+      "level_db": null
+    },
+    {
+      "id": "crest_063",
+      "kind": "crest",
+      "start": 186.84,
+      "duration": 0.9,
+      "level_db": -18.0,
+      "waveform": "noise",
+      "rms_db": -18.0,
+      "freq_hz": 1000.0
+    },
+    {
+      "id": "gap_064",
+      "kind": "gap",
+      "start": 187.74,
+      "duration": 0.3,
+      "level_db": null
+    },
+    {
+      "id": "attack_burst_065",
+      "kind": "attack_burst",
+      "start": 188.04,
+      "duration": 0.005,
+      "level_db": -12.0,
+      "duration_ms": 5,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "gap_066",
+      "kind": "gap",
+      "start": 188.045,
+      "duration": 1.5,
+      "level_db": null
+    },
+    {
+      "id": "attack_burst_067",
+      "kind": "attack_burst",
+      "start": 189.545,
+      "duration": 0.02,
+      "level_db": -12.0,
+      "duration_ms": 20,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "gap_068",
+      "kind": "gap",
+      "start": 189.565,
+      "duration": 1.5,
+      "level_db": null
+    },
+    {
+      "id": "attack_burst_069",
+      "kind": "attack_burst",
+      "start": 191.065,
+      "duration": 0.05,
+      "level_db": -12.0,
+      "duration_ms": 50,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "gap_070",
+      "kind": "gap",
+      "start": 191.115,
+      "duration": 1.5,
+      "level_db": null
+    },
+    {
+      "id": "attack_burst_071",
+      "kind": "attack_burst",
+      "start": 192.615,
+      "duration": 0.1,
+      "level_db": -12.0,
+      "duration_ms": 100,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "gap_072",
+      "kind": "gap",
+      "start": 192.715,
+      "duration": 1.5,
+      "level_db": null
+    },
+    {
+      "id": "attack_burst_073",
+      "kind": "attack_burst",
+      "start": 194.215,
+      "duration": 0.25,
+      "level_db": -12.0,
+      "duration_ms": 250,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "gap_074",
+      "kind": "gap",
+      "start": 194.465,
+      "duration": 1.5,
+      "level_db": null
+    },
+    {
+      "id": "attack_burst_075",
+      "kind": "attack_burst",
+      "start": 195.965,
+      "duration": 0.5,
+      "level_db": -12.0,
+      "duration_ms": 500,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "gap_076",
+      "kind": "gap",
+      "start": 196.465,
+      "duration": 1.5,
+      "level_db": null
+    },
+    {
+      "id": "release_burst_077",
+      "kind": "release_burst",
+      "start": 197.965,
+      "duration": 0.05,
+      "level_db": -12.0,
+      "duration_ms": 50,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "release_tail_078",
+      "kind": "release_tail",
+      "start": 198.015,
+      "duration": 12.0,
+      "level_db": -30.0,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "gap_079",
+      "kind": "gap",
+      "start": 210.015,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "release_burst_080",
+      "kind": "release_burst",
+      "start": 210.215,
+      "duration": 0.2,
+      "level_db": -12.0,
+      "duration_ms": 200,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "release_tail_081",
+      "kind": "release_tail",
+      "start": 210.415,
+      "duration": 12.0,
+      "level_db": -30.0,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "gap_082",
+      "kind": "gap",
+      "start": 222.415,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "release_burst_083",
+      "kind": "release_burst",
+      "start": 222.615,
+      "duration": 1.0,
+      "level_db": -12.0,
+      "duration_ms": 1000,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "release_tail_084",
+      "kind": "release_tail",
+      "start": 223.615,
+      "duration": 12.0,
+      "level_db": -30.0,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "gap_085",
+      "kind": "gap",
+      "start": 235.615,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "release_burst_086",
+      "kind": "release_burst",
+      "start": 235.815,
+      "duration": 2.0,
+      "level_db": -12.0,
+      "duration_ms": 2000,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "release_tail_087",
+      "kind": "release_tail",
+      "start": 237.815,
+      "duration": 12.0,
+      "level_db": -30.0,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "gap_088",
+      "kind": "gap",
+      "start": 249.815,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "sc_tone_089",
+      "kind": "sc_tone",
+      "start": 250.015,
+      "duration": 0.75,
+      "level_db": -9.0,
+      "freq_hz": 40.0,
+      "rms_db": -9.0
+    },
+    {
+      "id": "gap_090",
+      "kind": "gap",
+      "start": 250.765,
+      "duration": 0.25,
+      "level_db": null
+    },
+    {
+      "id": "sc_tone_091",
+      "kind": "sc_tone",
+      "start": 251.015,
+      "duration": 0.75,
+      "level_db": -9.0,
+      "freq_hz": 160.0,
+      "rms_db": -9.0
+    },
+    {
+      "id": "gap_092",
+      "kind": "gap",
+      "start": 251.765,
+      "duration": 0.25,
+      "level_db": null
+    },
+    {
+      "id": "sc_tone_093",
+      "kind": "sc_tone",
+      "start": 252.015,
+      "duration": 0.75,
+      "level_db": -9.0,
+      "freq_hz": 630.0,
+      "rms_db": -9.0
+    },
+    {
+      "id": "gap_094",
+      "kind": "gap",
+      "start": 252.765,
+      "duration": 0.25,
+      "level_db": null
+    },
+    {
+      "id": "sc_tone_095",
+      "kind": "sc_tone",
+      "start": 253.015,
+      "duration": 0.75,
+      "level_db": -9.0,
+      "freq_hz": 2500.0,
+      "rms_db": -9.0
+    },
+    {
+      "id": "gap_096",
+      "kind": "gap",
+      "start": 253.765,
+      "duration": 0.25,
+      "level_db": null
+    },
+    {
+      "id": "sc_tone_097",
+      "kind": "sc_tone",
+      "start": 254.015,
+      "duration": 0.75,
+      "level_db": -9.0,
+      "freq_hz": 10000.0,
+      "rms_db": -9.0
+    },
+    {
+      "id": "gap_098",
+      "kind": "gap",
+      "start": 254.765,
+      "duration": 0.25,
+      "level_db": null
+    },
+    {
+      "id": "hyst_sweep_099",
+      "kind": "hyst_sweep",
+      "start": 255.015,
+      "duration": 12.0,
+      "level_db": -50.0,
+      "freq_hz": 1000.0,
+      "direction": "up",
+      "end_level_db": -6.0
+    },
+    {
+      "id": "hyst_sweep_100",
+      "kind": "hyst_sweep",
+      "start": 267.015,
+      "duration": 12.0,
+      "level_db": -6.0,
+      "freq_hz": 1000.0,
+      "direction": "down",
+      "end_level_db": -50.0
+    },
+    {
+      "id": "gap_101",
+      "kind": "gap",
+      "start": 279.015,
+      "duration": 0.3,
+      "level_db": null
+    },
+    {
+      "id": "dist_step_102",
+      "kind": "dist_step",
+      "start": 279.315,
+      "duration": 0.75,
+      "level_db": -48.0,
+      "freq_hz": 1000.0
+    },
+    {
+      "id": "gap_103",
+      "kind": "gap",
+      "start": 280.065,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "dist_step_104",
+      "kind": "dist_step",
+      "start": 280.265,
+      "duration": 0.75,
+      "level_db": -36.0,
+      "freq_hz": 1000.0
+    },
+    {
+      "id": "gap_105",
+      "kind": "gap",
+      "start": 281.015,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "dist_step_106",
+      "kind": "dist_step",
+      "start": 281.215,
+      "duration": 0.75,
+      "level_db": -24.0,
+      "freq_hz": 1000.0
+    },
+    {
+      "id": "gap_107",
+      "kind": "gap",
+      "start": 281.965,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "dist_step_108",
+      "kind": "dist_step",
+      "start": 282.165,
+      "duration": 0.75,
+      "level_db": -12.0,
+      "freq_hz": 1000.0
+    },
+    {
+      "id": "gap_109",
+      "kind": "gap",
+      "start": 282.915,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "dist_step_110",
+      "kind": "dist_step",
+      "start": 283.115,
+      "duration": 0.75,
+      "level_db": -4.0,
+      "freq_hz": 1000.0
+    },
+    {
+      "id": "gap_111",
+      "kind": "gap",
+      "start": 283.865,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "imd_112",
+      "kind": "imd",
+      "start": 284.065,
+      "duration": 0.75,
+      "level_db": -12.0,
+      "f1_hz": 1000.0,
+      "f2_hz": 1100.0,
+      "tag": "low"
+    },
+    {
+      "id": "gap_113",
+      "kind": "gap",
+      "start": 284.815,
+      "duration": 0.25,
+      "level_db": null
+    },
+    {
+      "id": "imd_114",
+      "kind": "imd",
+      "start": 285.065,
+      "duration": 0.75,
+      "level_db": -8.0,
+      "f1_hz": 19000.0,
+      "f2_hz": 20000.0,
+      "tag": "high"
+    },
+    {
+      "id": "gap_115",
+      "kind": "gap",
+      "start": 285.815,
+      "duration": 0.25,
+      "level_db": null
+    },
+    {
+      "id": "program_noise_116",
+      "kind": "program_noise",
+      "start": 286.065,
+      "duration": 3.0,
+      "level_db": -16.0,
+      "rms_db": -16.0
+    },
+    {
+      "id": "gap_117",
+      "kind": "gap",
+      "start": 289.065,
+      "duration": 0.4,
+      "level_db": null
+    },
+    {
+      "id": "tail_118",
+      "kind": "tail",
+      "start": 289.465,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "align_marker_end_a",
+      "kind": "align_marker",
+      "start": 291.4645,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_a",
+      "center_sample": 13990320
+    },
+    {
+      "id": "align_marker_end_b",
+      "kind": "align_marker",
+      "start": 291.5245,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_b",
+      "center_sample": 13993200
+    }
+  ],
+  "config": {
+    "static_step_s": 8.0,
+    "static_gap_s": 2.0,
+    "knee_step_s": 2.0,
+    "knee_gap_s": 1.0,
+    "high_level_db": -12.0,
+    "low_level_db": -30.0,
+    "slow_static": false
+  },
+  "markers": {
+    "version": 1,
+    "sample_rate": 48000,
+    "click": {
+      "shape": "hann_windowed_cosine",
+      "freq_hz": 4000.0,
+      "duration_s": 0.001,
+      "length_samples": 49,
+      "peak_db": -30.0
+    },
+    "start": {
+      "samples": [
+        24000,
+        25920
+      ],
+      "spacing_s": 0.04,
+      "spacing_samples": 1920
+    },
+    "end": {
+      "samples": [
+        13990320,
+        13993200
+      ],
+      "spacing_s": 0.06,
+      "spacing_samples": 2880
+    },
+    "prefix_samples": 265920,
+    "prefix_s": 5.54,
+    "content_samples": 13676400,
+    "content_duration_s": 284.925,
+    "settle_s": 5.0,
+    "end_settle_s": 1.0
+  }
+}

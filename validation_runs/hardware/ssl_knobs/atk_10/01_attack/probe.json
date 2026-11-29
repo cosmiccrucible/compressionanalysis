@@ -1,0 +1,444 @@
+{
+  "version": 1,
+  "kind": "complens_probe",
+  "probe_type": "attack",
+  "sample_rate": 48000,
+  "channels": 1,
+  "duration": 65.95,
+  "lead_in_s": 1.0,
+  "segments": [
+    {
+      "id": "align_marker_start_a",
+      "kind": "align_marker",
+      "start": 0.4995,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_a",
+      "center_sample": 24000
+    },
+    {
+      "id": "align_marker_start_b",
+      "kind": "align_marker",
+      "start": 0.5395,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_b",
+      "center_sample": 25920
+    },
+    {
+      "id": "lead_in_000",
+      "kind": "lead_in",
+      "start": 5.54,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_001",
+      "kind": "static_step",
+      "start": 6.54,
+      "duration": 3.5,
+      "level_db": -41.593,
+      "freq_hz": 4000.0,
+      "waveform": "sine",
+      "direction": "up",
+      "tag": "bed",
+      "predicted_gr_db": 0.0
+    },
+    {
+      "id": "gap_002",
+      "kind": "gap",
+      "start": 10.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_003",
+      "kind": "static_step",
+      "start": 11.04,
+      "duration": 3.5,
+      "level_db": -23.443,
+      "freq_hz": 4000.0,
+      "waveform": "sine",
+      "direction": "up",
+      "tag": "d_lo",
+      "predicted_gr_db": 6.0
+    },
+    {
+      "id": "gap_004",
+      "kind": "gap",
+      "start": 14.54,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_005",
+      "kind": "static_step",
+      "start": 15.54,
+      "duration": 3.5,
+      "level_db": -16.451,
+      "freq_hz": 4000.0,
+      "waveform": "sine",
+      "direction": "up",
+      "tag": "d_hi",
+      "predicted_gr_db": 12.0
+    },
+    {
+      "id": "gap_006",
+      "kind": "gap",
+      "start": 19.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "static_step_007",
+      "kind": "static_step",
+      "start": 20.04,
+      "duration": 3.5,
+      "level_db": -23.443,
+      "freq_hz": 4000.0,
+      "waveform": "sine",
+      "direction": "down",
+      "tag": "d_lo",
+      "predicted_gr_db": 6.0
+    },
+    {
+      "id": "gap_008",
+      "kind": "gap",
+      "start": 23.54,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "bed_009",
+      "kind": "bed",
+      "start": 24.54,
+      "duration": 1.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_010",
+      "kind": "attack_burst",
+      "start": 25.54,
+      "duration": 0.005,
+      "level_db": -23.443,
+      "duration_ms": 5,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 6.0,
+      "predicted_gr_db": 6.0
+    },
+    {
+      "id": "recovery_011",
+      "kind": "recovery",
+      "start": 25.545,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_012",
+      "kind": "attack_burst",
+      "start": 28.545,
+      "duration": 0.02,
+      "level_db": -23.443,
+      "duration_ms": 20,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 6.0,
+      "predicted_gr_db": 6.0
+    },
+    {
+      "id": "recovery_013",
+      "kind": "recovery",
+      "start": 28.565,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_014",
+      "kind": "attack_burst",
+      "start": 31.565,
+      "duration": 0.05,
+      "level_db": -23.443,
+      "duration_ms": 50,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 6.0,
+      "predicted_gr_db": 6.0
+    },
+    {
+      "id": "recovery_015",
+      "kind": "recovery",
+      "start": 31.615,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_016",
+      "kind": "attack_burst",
+      "start": 34.615,
+      "duration": 0.1,
+      "level_db": -23.443,
+      "duration_ms": 100,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 6.0,
+      "predicted_gr_db": 6.0
+    },
+    {
+      "id": "recovery_017",
+      "kind": "recovery",
+      "start": 34.715,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_018",
+      "kind": "attack_burst",
+      "start": 37.715,
+      "duration": 0.25,
+      "level_db": -23.443,
+      "duration_ms": 250,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 6.0,
+      "predicted_gr_db": 6.0
+    },
+    {
+      "id": "recovery_019",
+      "kind": "recovery",
+      "start": 37.965,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_020",
+      "kind": "attack_burst",
+      "start": 40.965,
+      "duration": 0.5,
+      "level_db": -23.443,
+      "duration_ms": 500,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 6.0,
+      "predicted_gr_db": 6.0
+    },
+    {
+      "id": "recovery_021",
+      "kind": "recovery",
+      "start": 41.465,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_022",
+      "kind": "attack_burst",
+      "start": 44.465,
+      "duration": 0.005,
+      "level_db": -16.451,
+      "duration_ms": 5,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 12.0,
+      "predicted_gr_db": 12.0
+    },
+    {
+      "id": "recovery_023",
+      "kind": "recovery",
+      "start": 44.47,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_024",
+      "kind": "attack_burst",
+      "start": 47.47,
+      "duration": 0.02,
+      "level_db": -16.451,
+      "duration_ms": 20,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 12.0,
+      "predicted_gr_db": 12.0
+    },
+    {
+      "id": "recovery_025",
+      "kind": "recovery",
+      "start": 47.49,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_026",
+      "kind": "attack_burst",
+      "start": 50.49,
+      "duration": 0.05,
+      "level_db": -16.451,
+      "duration_ms": 50,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 12.0,
+      "predicted_gr_db": 12.0
+    },
+    {
+      "id": "recovery_027",
+      "kind": "recovery",
+      "start": 50.54,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_028",
+      "kind": "attack_burst",
+      "start": 53.54,
+      "duration": 0.1,
+      "level_db": -16.451,
+      "duration_ms": 100,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 12.0,
+      "predicted_gr_db": 12.0
+    },
+    {
+      "id": "recovery_029",
+      "kind": "recovery",
+      "start": 53.64,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_030",
+      "kind": "attack_burst",
+      "start": 56.64,
+      "duration": 0.25,
+      "level_db": -16.451,
+      "duration_ms": 250,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 12.0,
+      "predicted_gr_db": 12.0
+    },
+    {
+      "id": "recovery_031",
+      "kind": "recovery",
+      "start": 56.89,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "attack_burst_032",
+      "kind": "attack_burst",
+      "start": 59.89,
+      "duration": 0.5,
+      "level_db": -16.451,
+      "duration_ms": 500,
+      "freq_hz": 4000.0,
+      "bed_db": -41.593,
+      "depth_db": 12.0,
+      "predicted_gr_db": 12.0
+    },
+    {
+      "id": "recovery_033",
+      "kind": "recovery",
+      "start": 60.39,
+      "duration": 3.0,
+      "level_db": -41.593,
+      "freq_hz": 4000.0
+    },
+    {
+      "id": "tail_034",
+      "kind": "tail",
+      "start": 63.39,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "align_marker_end_a",
+      "kind": "align_marker",
+      "start": 65.3895,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_a",
+      "center_sample": 3138720
+    },
+    {
+      "id": "align_marker_end_b",
+      "kind": "align_marker",
+      "start": 65.4495,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_b",
+      "center_sample": 3141600
+    }
+  ],
+  "plan": {
+    "bed_db": -41.593,
+    "bed_gr_db": 0.771,
+    "levels": [
+      {
+        "depth_db": 6.0,
+        "level_db": -23.443,
+        "predicted_gr_db": 6.0
+      },
+      {
+        "depth_db": 12.0,
+        "level_db": -16.451,
+        "predicted_gr_db": 12.0
+      }
+    ],
+    "threshold_db": -28.9897,
+    "ratio": 6.5
+  },
+  "config": {
+    "carrier_hz": 4000.0,
+    "recover_s": 3.0,
+    "pre_bed_s": 1.0,
+    "static_s": 3.5,
+    "ramp_s": 0.00025
+  },
+  "markers": {
+    "version": 1,
+    "sample_rate": 48000,
+    "click": {
+      "shape": "hann_windowed_cosine",
+      "freq_hz": 4000.0,
+      "duration_s": 0.001,
+      "length_samples": 49,
+      "peak_db": -30.0
+    },
+    "start": {
+      "samples": [
+        24000,
+        25920
+      ],
+      "spacing_s": 0.04,
+      "spacing_samples": 1920
+    },
+    "end": {
+      "samples": [
+        3138720,
+        3141600
+      ],
+      "spacing_s": 0.06,
+      "spacing_samples": 2880
+    },
+    "prefix_samples": 265920,
+    "prefix_s": 5.54,
+    "content_samples": 2824800,
+    "content_duration_s": 58.85,
+    "settle_s": 5.0,
+    "end_settle_s": 1.0
+  },
+  "peak_dbfs": -13.441
+}

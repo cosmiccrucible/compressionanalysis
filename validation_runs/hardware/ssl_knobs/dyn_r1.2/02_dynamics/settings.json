@@ -1,0 +1,11 @@
+{
+  "unit": "Audioscape Comp (SSL-style VCA bus compressor), mono capture",
+  "threshold": -15,
+  "ratio": 4,
+  "attack_ms": 1,
+  "release": "1.2 s",
+  "release_ms": 1200.0,
+  "makeup_db": 0,
+  "compressor": "in",
+  "notes": "optional: release memory check at release 1.2 s"
+}

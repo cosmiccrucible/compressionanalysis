@@ -220,6 +220,7 @@ def _session_entries(session_dir: Path) -> list[tuple[str, Path, Path]]:
     found = []
     for sub, wav, man in (("00_calibration", "calibration.wav", "calibration.json"),
                           ("01_main", "probe.wav", "probe.json"),
+                          ("01_attack", "probe.wav", "probe.json"),
                           ("02_dynamics", "probe.wav", "dynamics.json")):
         if (session_dir / sub / wav).exists() and (session_dir / sub / man).exists():
             found.append((sub, session_dir / sub / wav, session_dir / sub / man))
@@ -300,6 +301,29 @@ def cmd_split_session(args: argparse.Namespace) -> int:
     rp.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"wrote {rp}")
     return rc
+
+
+def cmd_analyze_attack(args: argparse.Namespace) -> int:
+    from .attack_probe import analyze_attack, save_attack
+    try:
+        model = load_params(args.model) if args.model else None
+        res = analyze_attack(args.probe, args.recorded, args.manifest, model,
+                             ref_release_ms=args.ref_release_ms)
+    except (ValueError, FileNotFoundError, StopIteration) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    jp, mp = save_attack(res, args.out)
+    print(f"wrote {jp}")
+    print(f"wrote {mp}")
+    if res.get("markers"):
+        _print_markers(res["markers"])
+    for r in res["summary"]:
+        print(f"  depth {r['depth_db']:g} dB: rise 10-90 {r.get('rise_ms')} ms, "
+              f"tau {r.get('tau_ms')} ms, end GR {r.get('end_gr_db')} dB (n={r['n']})")
+    for r in res["static"]:
+        print(f"  static {r['tag']:<5} {r['direction']:<5} {r['level_db']:7.2f} dBFS: "
+              f"GR {r.get('gr_db')} dB (predicted {r.get('predicted_gr_db')})")
+    return 0
 
 
 def cmd_fit_release(args: argparse.Namespace) -> int:
@@ -552,7 +576,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "recorded.wav per file")
     sp.add_argument("take", help="the long recording")
     sp.add_argument("--session-dir", default=None,
-                    help="discover 00_calibration, 01_main, 02_dynamics (wav + json) here and "
+                    help="discover 00_calibration, 01_main, 01_attack, 02_dynamics (wav + json) here and "
                          "write <sub>/recorded.wav and split_report.json in it")
     sp.add_argument("--probe", action="append", default=None, metavar="WAV[,MANIFEST]",
                     help="a probe file that was played (repeatable); manifest default: "
@@ -565,6 +589,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--force", action="store_true", help="overwrite existing recorded.wav")
     sp.add_argument("--report", default=None, help="report path (default <dir>/split_report.json)")
     sp.set_defaults(func=cmd_split_session)
+
+    aa = sub.add_parser("analyze-attack",
+                        help="analyse a recording of the short attack probe (01_attack)")
+    aa.add_argument("probe", help="the attack probe.wav that was played")
+    aa.add_argument("recorded", help="the recording (e.g. from split-session)")
+    aa.add_argument("--out", required=True, help="output directory (attack.json, attack_report.md)")
+    aa.add_argument("--model", default=None, help="model.json: also render it on the probe and compare")
+    aa.add_argument("--ref-release-ms", type=float, default=None,
+                    help="release of the --model reference render (single exponential); default: "
+                         "release_ms from settings.json next to the recording, else 100")
+    aa.add_argument("--manifest", default=None, help="probe manifest (default probe.json next to the probe)")
+    aa.set_defaults(func=cmd_analyze_attack)
 
     fr = sub.add_parser("fit-release",
                         help="fit the release shape (exponential / linear / mixed in dB) "

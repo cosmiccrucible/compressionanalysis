@@ -1,0 +1,1209 @@
+{
+  "version": 1,
+  "kind": "complens_dynamics_probe",
+  "sample_rate": 48000,
+  "channels": 1,
+  "seed": 20261102,
+  "duration": 403.900021,
+  "mode": "reduced",
+  "carrier_hz": 1000.0,
+  "pilot_db": -45.0,
+  "model": null,
+  "levels": [
+    {
+      "nominal_depth_db": 6.0,
+      "level_db": -24.0,
+      "depth_achieved_db": null
+    },
+    {
+      "nominal_depth_db": 12.0,
+      "level_db": -18.0,
+      "depth_achieved_db": null
+    }
+  ],
+  "warnings": [
+    "no --model: input levels are fixed and the GR depth is unknown; the pilot margin below the threshold could not be verified"
+  ],
+  "segments": [
+    {
+      "id": "align_marker_start_a",
+      "kind": "align_marker",
+      "start": 0.4995,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_a",
+      "center_sample": 24000
+    },
+    {
+      "id": "align_marker_start_b",
+      "kind": "align_marker",
+      "start": 0.5395,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_b",
+      "center_sample": 25920
+    },
+    {
+      "id": "lead_in_000",
+      "kind": "lead_in",
+      "start": 5.54,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "sync_noise_001",
+      "kind": "sync_noise",
+      "start": 6.54,
+      "duration": 1.0,
+      "level_db": -30.0
+    },
+    {
+      "id": "gap_002",
+      "kind": "gap",
+      "start": 7.54,
+      "duration": 0.2,
+      "level_db": null
+    },
+    {
+      "id": "reference_tone_003",
+      "kind": "reference_tone",
+      "start": 7.74,
+      "duration": 1.0,
+      "level_db": -20.0,
+      "freq_hz": 1000.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "gap_004",
+      "kind": "gap",
+      "start": 8.74,
+      "duration": 0.3,
+      "level_db": null
+    },
+    {
+      "id": "initial_rest_005",
+      "kind": "initial_rest",
+      "start": 9.04,
+      "duration": 10.0,
+      "level_db": -45.0,
+      "group": "initial",
+      "cell": "initial",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_burst_006",
+      "kind": "ref_burst",
+      "start": 19.04,
+      "duration": 0.05,
+      "level_db": -18.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_tail_007",
+      "kind": "ref_tail",
+      "start": 19.09,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "burst_008",
+      "kind": "burst",
+      "start": 34.09,
+      "duration": 0.2,
+      "level_db": -18.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "tail_009",
+      "kind": "tail",
+      "start": 34.29,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_burst_010",
+      "kind": "ref_burst",
+      "start": 49.29,
+      "duration": 0.05,
+      "level_db": -24.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t20000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_tail_011",
+      "kind": "ref_tail",
+      "start": 49.34,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t20000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "burst_012",
+      "kind": "burst",
+      "start": 64.34,
+      "duration": 20.0,
+      "level_db": -24.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t20000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "tail_013",
+      "kind": "tail",
+      "start": 84.34,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t20000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_burst_014",
+      "kind": "ref_burst",
+      "start": 99.34,
+      "duration": 0.05,
+      "level_db": -18.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t20000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_tail_015",
+      "kind": "ref_tail",
+      "start": 99.39,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t20000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "burst_016",
+      "kind": "burst",
+      "start": 114.39,
+      "duration": 20.0,
+      "level_db": -18.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t20000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "tail_017",
+      "kind": "tail",
+      "start": 134.39,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t20000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_burst_018",
+      "kind": "ref_burst",
+      "start": 149.39,
+      "duration": 0.05,
+      "level_db": -24.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_tail_019",
+      "kind": "ref_tail",
+      "start": 149.44,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "burst_020",
+      "kind": "burst",
+      "start": 164.44,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "tail_021",
+      "kind": "tail",
+      "start": 164.64,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_burst_022",
+      "kind": "ref_burst",
+      "start": 179.64,
+      "duration": 0.05,
+      "level_db": -24.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t2000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_tail_023",
+      "kind": "ref_tail",
+      "start": 179.69,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t2000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "burst_024",
+      "kind": "burst",
+      "start": 194.69,
+      "duration": 2.0,
+      "level_db": -24.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t2000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "tail_025",
+      "kind": "tail",
+      "start": 196.69,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d6_t2000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_burst_026",
+      "kind": "ref_burst",
+      "start": 211.69,
+      "duration": 0.05,
+      "level_db": -18.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t2000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "ref_tail_027",
+      "kind": "ref_tail",
+      "start": 211.74,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t2000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "burst_028",
+      "kind": "burst",
+      "start": 226.74,
+      "duration": 2.0,
+      "level_db": -18.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t2000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "tail_029",
+      "kind": "tail",
+      "start": 228.74,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "matrix",
+      "cell": "matrix_d12_t2000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "hard_burst_030",
+      "kind": "hard_burst",
+      "start": 243.74,
+      "duration": 5.0,
+      "level_db": -18.0,
+      "group": "gap",
+      "cell": "gap_g500ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "pilot_gap_031",
+      "kind": "pilot_gap",
+      "start": 248.74,
+      "duration": 0.5,
+      "level_db": -45.0,
+      "group": "gap",
+      "cell": "gap_g500ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null,
+      "gap_s": 0.5
+    },
+    {
+      "id": "probe_burst_032",
+      "kind": "probe_burst",
+      "start": 249.24,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "gap",
+      "cell": "gap_g500ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "tail_033",
+      "kind": "tail",
+      "start": 249.44,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "gap",
+      "cell": "gap_g500ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "hard_burst_034",
+      "kind": "hard_burst",
+      "start": 264.44,
+      "duration": 5.0,
+      "level_db": -18.0,
+      "group": "gap",
+      "cell": "gap_g3000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "pilot_gap_035",
+      "kind": "pilot_gap",
+      "start": 269.44,
+      "duration": 3.0,
+      "level_db": -45.0,
+      "group": "gap",
+      "cell": "gap_g3000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null,
+      "gap_s": 3.0
+    },
+    {
+      "id": "probe_burst_036",
+      "kind": "probe_burst",
+      "start": 272.44,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "gap",
+      "cell": "gap_g3000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "tail_037",
+      "kind": "tail",
+      "start": 272.64,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "gap",
+      "cell": "gap_g3000ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "train_burst_038",
+      "kind": "train_burst",
+      "start": 287.64,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null,
+      "index": 0,
+      "count": 8
+    },
+    {
+      "id": "train_gap_039",
+      "kind": "train_gap",
+      "start": 287.84,
+      "duration": 0.3,
+      "level_db": -45.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null,
+      "index": 0
+    },
+    {
+      "id": "train_burst_040",
+      "kind": "train_burst",
+      "start": 288.14,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null,
+      "index": 1,
+      "count": 8
+    },
+    {
+      "id": "train_gap_041",
+      "kind": "train_gap",
+      "start": 288.34,
+      "duration": 0.3,
+      "level_db": -45.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null,
+      "index": 1
+    },
+    {
+      "id": "train_burst_042",
+      "kind": "train_burst",
+      "start": 288.64,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null,
+      "index": 2,
+      "count": 8
+    },
+    {
+      "id": "train_gap_043",
+      "kind": "train_gap",
+      "start": 288.84,
+      "duration": 0.3,
+      "level_db": -45.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null,
+      "index": 2
+    },
+    {
+      "id": "train_burst_044",
+      "kind": "train_burst",
+      "start": 289.14,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null,
+      "index": 3,
+      "count": 8
+    },
+    {
+      "id": "train_gap_045",
+      "kind": "train_gap",
+      "start": 289.34,
+      "duration": 0.3,
+      "level_db": -45.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null,
+      "index": 3
+    },
+    {
+      "id": "train_burst_046",
+      "kind": "train_burst",
+      "start": 289.64,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null,
+      "index": 4,
+      "count": 8
+    },
+    {
+      "id": "train_gap_047",
+      "kind": "train_gap",
+      "start": 289.84,
+      "duration": 0.3,
+      "level_db": -45.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null,
+      "index": 4
+    },
+    {
+      "id": "train_burst_048",
+      "kind": "train_burst",
+      "start": 290.14,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null,
+      "index": 5,
+      "count": 8
+    },
+    {
+      "id": "train_gap_049",
+      "kind": "train_gap",
+      "start": 290.34,
+      "duration": 0.3,
+      "level_db": -45.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null,
+      "index": 5
+    },
+    {
+      "id": "train_burst_050",
+      "kind": "train_burst",
+      "start": 290.64,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null,
+      "index": 6,
+      "count": 8
+    },
+    {
+      "id": "train_gap_051",
+      "kind": "train_gap",
+      "start": 290.84,
+      "duration": 0.3,
+      "level_db": -45.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null,
+      "index": 6
+    },
+    {
+      "id": "train_burst_052",
+      "kind": "train_burst",
+      "start": 291.14,
+      "duration": 0.2,
+      "level_db": -24.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null,
+      "index": 7,
+      "count": 8
+    },
+    {
+      "id": "tail_053",
+      "kind": "tail",
+      "start": 291.34,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "train",
+      "cell": "train_200ms",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "step_a_054",
+      "kind": "step_a",
+      "start": 306.34,
+      "duration": 3.0,
+      "level_db": -18.0,
+      "group": "step",
+      "cell": "step_down",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "step_b_055",
+      "kind": "step_b",
+      "start": 309.34,
+      "duration": 5.0,
+      "level_db": -24.0,
+      "group": "step",
+      "cell": "step_down",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "tail_056",
+      "kind": "tail",
+      "start": 314.34,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "step",
+      "cell": "step_down",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "step_a_057",
+      "kind": "step_a",
+      "start": 329.34,
+      "duration": 3.0,
+      "level_db": -24.0,
+      "group": "step",
+      "cell": "step_up",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "step_b_058",
+      "kind": "step_b",
+      "start": 332.34,
+      "duration": 5.0,
+      "level_db": -18.0,
+      "group": "step",
+      "cell": "step_up",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "tail_059",
+      "kind": "tail",
+      "start": 337.34,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "step",
+      "cell": "step_up",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "transient_bed_060",
+      "kind": "transient_bed",
+      "start": 352.34,
+      "duration": 2.0833e-05,
+      "level_db": -24.0,
+      "group": "transient",
+      "cell": "transient_bed",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 6.0,
+      "depth_achieved_db": null,
+      "bed_level_db": -24.0,
+      "peaks": []
+    },
+    {
+      "id": "tail_061",
+      "kind": "tail",
+      "start": 352.340020833,
+      "duration": 15.0,
+      "level_db": -45.0,
+      "group": "transient",
+      "cell": "transient_bed",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "random_seq_062",
+      "kind": "random_seq",
+      "start": 367.340020833,
+      "duration": 30.0,
+      "level_db": -28.36,
+      "group": "random",
+      "cell": "random",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": 12.0,
+      "depth_achieved_db": null,
+      "pieces": [
+        {
+          "offset_s": 0.0,
+          "duration_s": 0.756146,
+          "level_db": -28.638
+        },
+        {
+          "offset_s": 0.756146,
+          "duration_s": 0.5275,
+          "level_db": -37.335
+        },
+        {
+          "offset_s": 1.283646,
+          "duration_s": 0.105229,
+          "level_db": -37.57
+        },
+        {
+          "offset_s": 1.388875,
+          "duration_s": 2.716208,
+          "level_db": -26.653
+        },
+        {
+          "offset_s": 4.105083,
+          "duration_s": 0.111521,
+          "level_db": -38.63
+        },
+        {
+          "offset_s": 4.216604,
+          "duration_s": 1.971937,
+          "level_db": -43.452
+        },
+        {
+          "offset_s": 6.188542,
+          "duration_s": 2.291729,
+          "level_db": -37.246
+        },
+        {
+          "offset_s": 8.480271,
+          "duration_s": 0.557813,
+          "level_db": -29.013
+        },
+        {
+          "offset_s": 9.038083,
+          "duration_s": 0.021854,
+          "level_db": -23.545
+        },
+        {
+          "offset_s": 9.059938,
+          "duration_s": 0.717708,
+          "level_db": -20.651
+        },
+        {
+          "offset_s": 9.777646,
+          "duration_s": 2.719333,
+          "level_db": -30.452
+        },
+        {
+          "offset_s": 12.496979,
+          "duration_s": 0.052958,
+          "level_db": -34.658
+        },
+        {
+          "offset_s": 12.549938,
+          "duration_s": 0.122542,
+          "level_db": -39.239
+        },
+        {
+          "offset_s": 12.672479,
+          "duration_s": 0.099583,
+          "level_db": -24.023
+        },
+        {
+          "offset_s": 12.772063,
+          "duration_s": 1.912396,
+          "level_db": -43.378
+        },
+        {
+          "offset_s": 14.684458,
+          "duration_s": 0.059292,
+          "level_db": -25.617
+        },
+        {
+          "offset_s": 14.74375,
+          "duration_s": 0.051208,
+          "level_db": -38.708
+        },
+        {
+          "offset_s": 14.794958,
+          "duration_s": 0.091083,
+          "level_db": -37.226
+        },
+        {
+          "offset_s": 14.886042,
+          "duration_s": 2.153375,
+          "level_db": -22.559
+        },
+        {
+          "offset_s": 17.039417,
+          "duration_s": 0.535208,
+          "level_db": -40.774
+        },
+        {
+          "offset_s": 17.574625,
+          "duration_s": 2.174187,
+          "level_db": -26.181
+        },
+        {
+          "offset_s": 19.748812,
+          "duration_s": 0.055208,
+          "level_db": -29.918
+        },
+        {
+          "offset_s": 19.804021,
+          "duration_s": 0.074042,
+          "level_db": -42.647
+        },
+        {
+          "offset_s": 19.878062,
+          "duration_s": 0.067812,
+          "level_db": -35.499
+        },
+        {
+          "offset_s": 19.945875,
+          "duration_s": 0.110833,
+          "level_db": -36.561
+        },
+        {
+          "offset_s": 20.056708,
+          "duration_s": 0.040833,
+          "level_db": -23.689
+        },
+        {
+          "offset_s": 20.097542,
+          "duration_s": 1.519167,
+          "level_db": -41.316
+        },
+        {
+          "offset_s": 21.616708,
+          "duration_s": 0.026708,
+          "level_db": -33.357
+        },
+        {
+          "offset_s": 21.643417,
+          "duration_s": 0.106021,
+          "level_db": -30.941
+        },
+        {
+          "offset_s": 21.749437,
+          "duration_s": 3.048875,
+          "level_db": -25.58
+        },
+        {
+          "offset_s": 24.798312,
+          "duration_s": 0.037958,
+          "level_db": -18.425
+        },
+        {
+          "offset_s": 24.836271,
+          "duration_s": 0.272104,
+          "level_db": -37.568
+        },
+        {
+          "offset_s": 25.108375,
+          "duration_s": 2.028104,
+          "level_db": -24.798
+        },
+        {
+          "offset_s": 27.136479,
+          "duration_s": 0.042813,
+          "level_db": -24.549
+        },
+        {
+          "offset_s": 27.179292,
+          "duration_s": 0.238479,
+          "level_db": -21.52
+        },
+        {
+          "offset_s": 27.417771,
+          "duration_s": 0.094542,
+          "level_db": -38.465
+        },
+        {
+          "offset_s": 27.512312,
+          "duration_s": 1.317729,
+          "level_db": -18.18
+        },
+        {
+          "offset_s": 28.830042,
+          "duration_s": 0.125417,
+          "level_db": -44.636
+        },
+        {
+          "offset_s": 28.955458,
+          "duration_s": 0.125042,
+          "level_db": -44.697
+        },
+        {
+          "offset_s": 29.0805,
+          "duration_s": 0.029562,
+          "level_db": -43.316
+        },
+        {
+          "offset_s": 29.110062,
+          "duration_s": 0.123542,
+          "level_db": -21.701
+        },
+        {
+          "offset_s": 29.233604,
+          "duration_s": 0.022375,
+          "level_db": -31.926
+        },
+        {
+          "offset_s": 29.255979,
+          "duration_s": 0.462042,
+          "level_db": -37.074
+        },
+        {
+          "offset_s": 29.718021,
+          "duration_s": 0.047854,
+          "level_db": -33.9
+        },
+        {
+          "offset_s": 29.765875,
+          "duration_s": 0.234125,
+          "level_db": -28.36
+        }
+      ]
+    },
+    {
+      "id": "tail_063",
+      "kind": "tail",
+      "start": 397.340020833,
+      "duration": 5.0,
+      "level_db": -45.0,
+      "group": "random",
+      "cell": "random",
+      "carrier_hz": 1000.0,
+      "depth_db": null,
+      "nominal_depth_db": null,
+      "depth_achieved_db": null
+    },
+    {
+      "id": "align_marker_end_a",
+      "kind": "align_marker",
+      "start": 403.339520833,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_a",
+      "center_sample": 19360321
+    },
+    {
+      "id": "align_marker_end_b",
+      "kind": "align_marker",
+      "start": 403.399520833,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_b",
+      "center_sample": 19363201
+    }
+  ],
+  "config": {
+    "sample_rate": 48000,
+    "channels": 1,
+    "seed": 20261102,
+    "reduced": true,
+    "lead_in_s": 1.0,
+    "carrier_hz": 1000.0,
+    "pilot_db": -45.0,
+    "ramp_ms": 0.5,
+    "initial_rest_s": 10.0,
+    "rest_s": 8.0,
+    "ref_burst_s": 0.05,
+    "ref_tail_s": null,
+    "tail_s": 15.0,
+    "depths": [
+      6.0,
+      12.0
+    ],
+    "durations": [
+      0.2,
+      2.0,
+      20.0
+    ],
+    "mid_depth": 6.0,
+    "deep_depth": 12.0,
+    "gaps_s": [
+      0.5,
+      3.0
+    ],
+    "hard_burst_s": 5.0,
+    "gap_probe_s": 0.2,
+    "trains": [
+      [
+        8,
+        0.2,
+        0.3
+      ]
+    ],
+    "step_deep_s": 3.0,
+    "step_mid_s": 5.0,
+    "bed_s": 0.0,
+    "peak_ms": 5.0,
+    "peak_boost_db": 12.0,
+    "peak_period_s": 1.0,
+    "carrier_cells_hz": [],
+    "carrier_depth": 12.0,
+    "carrier_burst_s": 1.0,
+    "random_s": 30.0,
+    "random_min_s": 0.02,
+    "random_max_s": 4.0,
+    "end_tail_s": 5.0,
+    "model_path": null
+  },
+  "markers": {
+    "version": 1,
+    "sample_rate": 48000,
+    "click": {
+      "shape": "hann_windowed_cosine",
+      "freq_hz": 4000.0,
+      "duration_s": 0.001,
+      "length_samples": 49,
+      "peak_db": -30.0
+    },
+    "start": {
+      "samples": [
+        24000,
+        25920
+      ],
+      "spacing_s": 0.04,
+      "spacing_samples": 1920
+    },
+    "end": {
+      "samples": [
+        19360321,
+        19363201
+      ],
+      "spacing_s": 0.06,
+      "spacing_samples": 2880
+    },
+    "prefix_samples": 265920,
+    "prefix_s": 5.54,
+    "content_samples": 19046401,
+    "content_duration_s": 396.800020833,
+    "settle_s": 5.0,
+    "end_settle_s": 1.0
+  }
+}
