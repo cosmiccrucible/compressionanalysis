@@ -1,0 +1,1415 @@
+{
+  "version": 1,
+  "kind": "complens_probe",
+  "probe_type": "distortion",
+  "sample_rate": 48000,
+  "channels": 1,
+  "duration": 108.6,
+  "lead_in_s": 1.0,
+  "segments": [
+    {
+      "id": "align_marker_start_a",
+      "kind": "align_marker",
+      "start": 0.4995,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_a",
+      "center_sample": 24000
+    },
+    {
+      "id": "align_marker_start_b",
+      "kind": "align_marker",
+      "start": 0.5395,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "start_b",
+      "center_sample": 25920
+    },
+    {
+      "id": "lead_in_000",
+      "kind": "lead_in",
+      "start": 5.54,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "stair_step_001",
+      "kind": "stair_step",
+      "start": 6.54,
+      "duration": 1.5,
+      "level_db": -62.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 0,
+      "rel_threshold_db": -30,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_002",
+      "kind": "stair_step",
+      "start": 8.04,
+      "duration": 1.5,
+      "level_db": -60.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 1,
+      "rel_threshold_db": -28,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_003",
+      "kind": "stair_step",
+      "start": 9.54,
+      "duration": 1.5,
+      "level_db": -58.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 2,
+      "rel_threshold_db": -26,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_004",
+      "kind": "stair_step",
+      "start": 11.04,
+      "duration": 1.5,
+      "level_db": -56.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 3,
+      "rel_threshold_db": -24,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_005",
+      "kind": "stair_step",
+      "start": 12.54,
+      "duration": 1.5,
+      "level_db": -54.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 4,
+      "rel_threshold_db": -22,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_006",
+      "kind": "stair_step",
+      "start": 14.04,
+      "duration": 1.5,
+      "level_db": -52.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 5,
+      "rel_threshold_db": -20,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_007",
+      "kind": "stair_step",
+      "start": 15.54,
+      "duration": 1.5,
+      "level_db": -50.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 6,
+      "rel_threshold_db": -18,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_008",
+      "kind": "stair_step",
+      "start": 17.04,
+      "duration": 1.5,
+      "level_db": -48.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 7,
+      "rel_threshold_db": -16,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_009",
+      "kind": "stair_step",
+      "start": 18.54,
+      "duration": 1.5,
+      "level_db": -46.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 8,
+      "rel_threshold_db": -14,
+      "region": "coarse",
+      "predicted_gr_db": 0.626,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_010",
+      "kind": "stair_step",
+      "start": 20.04,
+      "duration": 1.5,
+      "level_db": -44.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 9,
+      "rel_threshold_db": -12,
+      "region": "coarse",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_011",
+      "kind": "stair_step",
+      "start": 21.54,
+      "duration": 1.5,
+      "level_db": -42.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 10,
+      "rel_threshold_db": -10,
+      "region": "coarse",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_012",
+      "kind": "stair_step",
+      "start": 23.04,
+      "duration": 1.5,
+      "level_db": -40.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 11,
+      "rel_threshold_db": -8,
+      "region": "coarse",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_013",
+      "kind": "stair_step",
+      "start": 24.54,
+      "duration": 1.5,
+      "level_db": -38.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 12,
+      "rel_threshold_db": -6,
+      "region": "coarse",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_014",
+      "kind": "stair_step",
+      "start": 26.04,
+      "duration": 1.5,
+      "level_db": -36.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 13,
+      "rel_threshold_db": -4,
+      "region": "coarse",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_015",
+      "kind": "stair_step",
+      "start": 27.54,
+      "duration": 1.5,
+      "level_db": -35.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 14,
+      "rel_threshold_db": -3,
+      "region": "fine",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_016",
+      "kind": "stair_step",
+      "start": 29.04,
+      "duration": 1.5,
+      "level_db": -34.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 15,
+      "rel_threshold_db": -2,
+      "region": "fine",
+      "predicted_gr_db": 0.772,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_017",
+      "kind": "stair_step",
+      "start": 30.54,
+      "duration": 1.5,
+      "level_db": -33.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 16,
+      "rel_threshold_db": -1,
+      "region": "fine",
+      "predicted_gr_db": 0.786,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_018",
+      "kind": "stair_step",
+      "start": 32.04,
+      "duration": 1.5,
+      "level_db": -32.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 17,
+      "rel_threshold_db": 0,
+      "region": "fine",
+      "predicted_gr_db": 0.87,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_019",
+      "kind": "stair_step",
+      "start": 33.54,
+      "duration": 1.5,
+      "level_db": -31.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 18,
+      "rel_threshold_db": 1,
+      "region": "fine",
+      "predicted_gr_db": 1.045,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_020",
+      "kind": "stair_step",
+      "start": 35.04,
+      "duration": 1.5,
+      "level_db": -30.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 19,
+      "rel_threshold_db": 2,
+      "region": "fine",
+      "predicted_gr_db": 1.402,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_021",
+      "kind": "stair_step",
+      "start": 36.54,
+      "duration": 1.5,
+      "level_db": -29.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 20,
+      "rel_threshold_db": 3,
+      "region": "fine",
+      "predicted_gr_db": 1.903,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_022",
+      "kind": "stair_step",
+      "start": 38.04,
+      "duration": 1.5,
+      "level_db": -28.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 21,
+      "rel_threshold_db": 4,
+      "region": "fine",
+      "predicted_gr_db": 2.577,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_023",
+      "kind": "stair_step",
+      "start": 39.54,
+      "duration": 1.5,
+      "level_db": -27.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 22,
+      "rel_threshold_db": 5,
+      "region": "fine",
+      "predicted_gr_db": 3.329,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_024",
+      "kind": "stair_step",
+      "start": 41.04,
+      "duration": 1.5,
+      "level_db": -26.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 23,
+      "rel_threshold_db": 6,
+      "region": "fine",
+      "predicted_gr_db": 4.145,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_025",
+      "kind": "stair_step",
+      "start": 42.54,
+      "duration": 1.5,
+      "level_db": -25.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 24,
+      "rel_threshold_db": 7,
+      "region": "fine",
+      "predicted_gr_db": 4.981,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_026",
+      "kind": "stair_step",
+      "start": 44.04,
+      "duration": 1.5,
+      "level_db": -24.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 25,
+      "rel_threshold_db": 8,
+      "region": "fine",
+      "predicted_gr_db": 5.829,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_027",
+      "kind": "stair_step",
+      "start": 45.54,
+      "duration": 1.5,
+      "level_db": -23.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 26,
+      "rel_threshold_db": 9,
+      "region": "fine",
+      "predicted_gr_db": 6.683,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_028",
+      "kind": "stair_step",
+      "start": 47.04,
+      "duration": 1.5,
+      "level_db": -21.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 27,
+      "rel_threshold_db": 11,
+      "region": "coarse",
+      "predicted_gr_db": 8.397,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_029",
+      "kind": "stair_step",
+      "start": 48.54,
+      "duration": 1.5,
+      "level_db": -19.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 28,
+      "rel_threshold_db": 13,
+      "region": "coarse",
+      "predicted_gr_db": 10.113,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_030",
+      "kind": "stair_step",
+      "start": 50.04,
+      "duration": 1.5,
+      "level_db": -17.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 29,
+      "rel_threshold_db": 15,
+      "region": "coarse",
+      "predicted_gr_db": 11.829,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_031",
+      "kind": "stair_step",
+      "start": 51.54,
+      "duration": 1.5,
+      "level_db": -15.0,
+      "freq_hz": 100.0,
+      "carrier_index": 0,
+      "step_index": 30,
+      "rel_threshold_db": 17,
+      "region": "coarse",
+      "predicted_gr_db": 13.545,
+      "waveform": "sine"
+    },
+    {
+      "id": "carrier_gap_032",
+      "kind": "carrier_gap",
+      "start": 53.04,
+      "duration": 8.0,
+      "level_db": null
+    },
+    {
+      "id": "stair_step_033",
+      "kind": "stair_step",
+      "start": 61.04,
+      "duration": 1.5,
+      "level_db": -61.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 0,
+      "rel_threshold_db": -30,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_034",
+      "kind": "stair_step",
+      "start": 62.54,
+      "duration": 1.5,
+      "level_db": -59.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 1,
+      "rel_threshold_db": -28,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_035",
+      "kind": "stair_step",
+      "start": 64.04,
+      "duration": 1.5,
+      "level_db": -57.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 2,
+      "rel_threshold_db": -26,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_036",
+      "kind": "stair_step",
+      "start": 65.54,
+      "duration": 1.5,
+      "level_db": -55.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 3,
+      "rel_threshold_db": -24,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_037",
+      "kind": "stair_step",
+      "start": 67.04,
+      "duration": 1.5,
+      "level_db": -53.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 4,
+      "rel_threshold_db": -22,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_038",
+      "kind": "stair_step",
+      "start": 68.54,
+      "duration": 1.5,
+      "level_db": -51.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 5,
+      "rel_threshold_db": -20,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_039",
+      "kind": "stair_step",
+      "start": 70.04,
+      "duration": 1.5,
+      "level_db": -49.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 6,
+      "rel_threshold_db": -18,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_040",
+      "kind": "stair_step",
+      "start": 71.54,
+      "duration": 1.5,
+      "level_db": -47.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 7,
+      "rel_threshold_db": -16,
+      "region": "coarse",
+      "predicted_gr_db": 0.0,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_041",
+      "kind": "stair_step",
+      "start": 73.04,
+      "duration": 1.5,
+      "level_db": -45.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 8,
+      "rel_threshold_db": -14,
+      "region": "coarse",
+      "predicted_gr_db": 0.77,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_042",
+      "kind": "stair_step",
+      "start": 74.54,
+      "duration": 1.5,
+      "level_db": -43.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 9,
+      "rel_threshold_db": -12,
+      "region": "coarse",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_043",
+      "kind": "stair_step",
+      "start": 76.04,
+      "duration": 1.5,
+      "level_db": -41.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 10,
+      "rel_threshold_db": -10,
+      "region": "coarse",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_044",
+      "kind": "stair_step",
+      "start": 77.54,
+      "duration": 1.5,
+      "level_db": -39.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 11,
+      "rel_threshold_db": -8,
+      "region": "coarse",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_045",
+      "kind": "stair_step",
+      "start": 79.04,
+      "duration": 1.5,
+      "level_db": -37.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 12,
+      "rel_threshold_db": -6,
+      "region": "coarse",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_046",
+      "kind": "stair_step",
+      "start": 80.54,
+      "duration": 1.5,
+      "level_db": -35.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 13,
+      "rel_threshold_db": -4,
+      "region": "coarse",
+      "predicted_gr_db": 0.771,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_047",
+      "kind": "stair_step",
+      "start": 82.04,
+      "duration": 1.5,
+      "level_db": -34.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 14,
+      "rel_threshold_db": -3,
+      "region": "fine",
+      "predicted_gr_db": 0.772,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_048",
+      "kind": "stair_step",
+      "start": 83.54,
+      "duration": 1.5,
+      "level_db": -33.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 15,
+      "rel_threshold_db": -2,
+      "region": "fine",
+      "predicted_gr_db": 0.772,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_049",
+      "kind": "stair_step",
+      "start": 85.04,
+      "duration": 1.5,
+      "level_db": -32.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 16,
+      "rel_threshold_db": -1,
+      "region": "fine",
+      "predicted_gr_db": 0.801,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_050",
+      "kind": "stair_step",
+      "start": 86.54,
+      "duration": 1.5,
+      "level_db": -31.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 17,
+      "rel_threshold_db": 0,
+      "region": "fine",
+      "predicted_gr_db": 0.958,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_051",
+      "kind": "stair_step",
+      "start": 88.04,
+      "duration": 1.5,
+      "level_db": -30.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 18,
+      "rel_threshold_db": 1,
+      "region": "fine",
+      "predicted_gr_db": 1.244,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_052",
+      "kind": "stair_step",
+      "start": 89.54,
+      "duration": 1.5,
+      "level_db": -29.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 19,
+      "rel_threshold_db": 2,
+      "region": "fine",
+      "predicted_gr_db": 1.763,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_053",
+      "kind": "stair_step",
+      "start": 91.04,
+      "duration": 1.5,
+      "level_db": -28.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 20,
+      "rel_threshold_db": 3,
+      "region": "fine",
+      "predicted_gr_db": 2.417,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_054",
+      "kind": "stair_step",
+      "start": 92.54,
+      "duration": 1.5,
+      "level_db": -27.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 21,
+      "rel_threshold_db": 4,
+      "region": "fine",
+      "predicted_gr_db": 3.195,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_055",
+      "kind": "stair_step",
+      "start": 94.04,
+      "duration": 1.5,
+      "level_db": -26.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 22,
+      "rel_threshold_db": 5,
+      "region": "fine",
+      "predicted_gr_db": 4.015,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_056",
+      "kind": "stair_step",
+      "start": 95.54,
+      "duration": 1.5,
+      "level_db": -25.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 23,
+      "rel_threshold_db": 6,
+      "region": "fine",
+      "predicted_gr_db": 4.853,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_057",
+      "kind": "stair_step",
+      "start": 97.04,
+      "duration": 1.5,
+      "level_db": -24.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 24,
+      "rel_threshold_db": 7,
+      "region": "fine",
+      "predicted_gr_db": 5.703,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_058",
+      "kind": "stair_step",
+      "start": 98.54,
+      "duration": 1.5,
+      "level_db": -23.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 25,
+      "rel_threshold_db": 8,
+      "region": "fine",
+      "predicted_gr_db": 6.556,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_059",
+      "kind": "stair_step",
+      "start": 100.04,
+      "duration": 1.5,
+      "level_db": -21.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 26,
+      "rel_threshold_db": 10,
+      "region": "coarse",
+      "predicted_gr_db": 8.271,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_060",
+      "kind": "stair_step",
+      "start": 101.54,
+      "duration": 1.5,
+      "level_db": -19.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 27,
+      "rel_threshold_db": 12,
+      "region": "coarse",
+      "predicted_gr_db": 9.988,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_061",
+      "kind": "stair_step",
+      "start": 103.04,
+      "duration": 1.5,
+      "level_db": -17.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 28,
+      "rel_threshold_db": 14,
+      "region": "coarse",
+      "predicted_gr_db": 11.704,
+      "waveform": "sine"
+    },
+    {
+      "id": "stair_step_062",
+      "kind": "stair_step",
+      "start": 104.54,
+      "duration": 1.5,
+      "level_db": -15.975,
+      "freq_hz": 1000.0,
+      "carrier_index": 1,
+      "step_index": 29,
+      "rel_threshold_db": 16,
+      "region": "coarse",
+      "predicted_gr_db": 13.42,
+      "waveform": "sine"
+    },
+    {
+      "id": "tail_063",
+      "kind": "tail",
+      "start": 106.04,
+      "duration": 1.0,
+      "level_db": null
+    },
+    {
+      "id": "align_marker_end_a",
+      "kind": "align_marker",
+      "start": 108.0395,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_a",
+      "center_sample": 5185920
+    },
+    {
+      "id": "align_marker_end_b",
+      "kind": "align_marker",
+      "start": 108.0995,
+      "duration": 0.001020833,
+      "level_db": -30.0,
+      "label": "end_b",
+      "center_sample": 5188800
+    }
+  ],
+  "plan": {
+    "threshold_db": -28.9897,
+    "ratio": 6.5,
+    "carriers": [
+      {
+        "freq_hz": 100.0,
+        "threshold_level_db": -32.0,
+        "gr_low_db": 0.0,
+        "steps": [
+          {
+            "step": 0,
+            "rel_threshold_db": -30,
+            "region": "coarse",
+            "level_db": -62.0,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 1,
+            "rel_threshold_db": -28,
+            "region": "coarse",
+            "level_db": -60.0,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 2,
+            "rel_threshold_db": -26,
+            "region": "coarse",
+            "level_db": -58.0,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 3,
+            "rel_threshold_db": -24,
+            "region": "coarse",
+            "level_db": -56.0,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 4,
+            "rel_threshold_db": -22,
+            "region": "coarse",
+            "level_db": -54.0,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 5,
+            "rel_threshold_db": -20,
+            "region": "coarse",
+            "level_db": -52.0,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 6,
+            "rel_threshold_db": -18,
+            "region": "coarse",
+            "level_db": -50.0,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 7,
+            "rel_threshold_db": -16,
+            "region": "coarse",
+            "level_db": -48.0,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 8,
+            "rel_threshold_db": -14,
+            "region": "coarse",
+            "level_db": -46.0,
+            "predicted_gr_db": 0.626
+          },
+          {
+            "step": 9,
+            "rel_threshold_db": -12,
+            "region": "coarse",
+            "level_db": -44.0,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 10,
+            "rel_threshold_db": -10,
+            "region": "coarse",
+            "level_db": -42.0,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 11,
+            "rel_threshold_db": -8,
+            "region": "coarse",
+            "level_db": -40.0,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 12,
+            "rel_threshold_db": -6,
+            "region": "coarse",
+            "level_db": -38.0,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 13,
+            "rel_threshold_db": -4,
+            "region": "coarse",
+            "level_db": -36.0,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 14,
+            "rel_threshold_db": -3,
+            "region": "fine",
+            "level_db": -35.0,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 15,
+            "rel_threshold_db": -2,
+            "region": "fine",
+            "level_db": -34.0,
+            "predicted_gr_db": 0.772
+          },
+          {
+            "step": 16,
+            "rel_threshold_db": -1,
+            "region": "fine",
+            "level_db": -33.0,
+            "predicted_gr_db": 0.786
+          },
+          {
+            "step": 17,
+            "rel_threshold_db": 0,
+            "region": "fine",
+            "level_db": -32.0,
+            "predicted_gr_db": 0.87
+          },
+          {
+            "step": 18,
+            "rel_threshold_db": 1,
+            "region": "fine",
+            "level_db": -31.0,
+            "predicted_gr_db": 1.045
+          },
+          {
+            "step": 19,
+            "rel_threshold_db": 2,
+            "region": "fine",
+            "level_db": -30.0,
+            "predicted_gr_db": 1.402
+          },
+          {
+            "step": 20,
+            "rel_threshold_db": 3,
+            "region": "fine",
+            "level_db": -29.0,
+            "predicted_gr_db": 1.903
+          },
+          {
+            "step": 21,
+            "rel_threshold_db": 4,
+            "region": "fine",
+            "level_db": -28.0,
+            "predicted_gr_db": 2.577
+          },
+          {
+            "step": 22,
+            "rel_threshold_db": 5,
+            "region": "fine",
+            "level_db": -27.0,
+            "predicted_gr_db": 3.329
+          },
+          {
+            "step": 23,
+            "rel_threshold_db": 6,
+            "region": "fine",
+            "level_db": -26.0,
+            "predicted_gr_db": 4.145
+          },
+          {
+            "step": 24,
+            "rel_threshold_db": 7,
+            "region": "fine",
+            "level_db": -25.0,
+            "predicted_gr_db": 4.981
+          },
+          {
+            "step": 25,
+            "rel_threshold_db": 8,
+            "region": "fine",
+            "level_db": -24.0,
+            "predicted_gr_db": 5.829
+          },
+          {
+            "step": 26,
+            "rel_threshold_db": 9,
+            "region": "fine",
+            "level_db": -23.0,
+            "predicted_gr_db": 6.683
+          },
+          {
+            "step": 27,
+            "rel_threshold_db": 11,
+            "region": "coarse",
+            "level_db": -21.0,
+            "predicted_gr_db": 8.397
+          },
+          {
+            "step": 28,
+            "rel_threshold_db": 13,
+            "region": "coarse",
+            "level_db": -19.0,
+            "predicted_gr_db": 10.113
+          },
+          {
+            "step": 29,
+            "rel_threshold_db": 15,
+            "region": "coarse",
+            "level_db": -17.0,
+            "predicted_gr_db": 11.829
+          },
+          {
+            "step": 30,
+            "rel_threshold_db": 17,
+            "region": "coarse",
+            "level_db": -15.0,
+            "predicted_gr_db": 13.545
+          }
+        ]
+      },
+      {
+        "freq_hz": 1000.0,
+        "threshold_level_db": -31.975,
+        "gr_low_db": 0.0,
+        "steps": [
+          {
+            "step": 0,
+            "rel_threshold_db": -30,
+            "region": "coarse",
+            "level_db": -61.975,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 1,
+            "rel_threshold_db": -28,
+            "region": "coarse",
+            "level_db": -59.975,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 2,
+            "rel_threshold_db": -26,
+            "region": "coarse",
+            "level_db": -57.975,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 3,
+            "rel_threshold_db": -24,
+            "region": "coarse",
+            "level_db": -55.975,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 4,
+            "rel_threshold_db": -22,
+            "region": "coarse",
+            "level_db": -53.975,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 5,
+            "rel_threshold_db": -20,
+            "region": "coarse",
+            "level_db": -51.975,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 6,
+            "rel_threshold_db": -18,
+            "region": "coarse",
+            "level_db": -49.975,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 7,
+            "rel_threshold_db": -16,
+            "region": "coarse",
+            "level_db": -47.975,
+            "predicted_gr_db": 0.0
+          },
+          {
+            "step": 8,
+            "rel_threshold_db": -14,
+            "region": "coarse",
+            "level_db": -45.975,
+            "predicted_gr_db": 0.77
+          },
+          {
+            "step": 9,
+            "rel_threshold_db": -12,
+            "region": "coarse",
+            "level_db": -43.975,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 10,
+            "rel_threshold_db": -10,
+            "region": "coarse",
+            "level_db": -41.975,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 11,
+            "rel_threshold_db": -8,
+            "region": "coarse",
+            "level_db": -39.975,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 12,
+            "rel_threshold_db": -6,
+            "region": "coarse",
+            "level_db": -37.975,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 13,
+            "rel_threshold_db": -4,
+            "region": "coarse",
+            "level_db": -35.975,
+            "predicted_gr_db": 0.771
+          },
+          {
+            "step": 14,
+            "rel_threshold_db": -3,
+            "region": "fine",
+            "level_db": -34.975,
+            "predicted_gr_db": 0.772
+          },
+          {
+            "step": 15,
+            "rel_threshold_db": -2,
+            "region": "fine",
+            "level_db": -33.975,
+            "predicted_gr_db": 0.772
+          },
+          {
+            "step": 16,
+            "rel_threshold_db": -1,
+            "region": "fine",
+            "level_db": -32.975,
+            "predicted_gr_db": 0.801
+          },
+          {
+            "step": 17,
+            "rel_threshold_db": 0,
+            "region": "fine",
+            "level_db": -31.975,
+            "predicted_gr_db": 0.958
+          },
+          {
+            "step": 18,
+            "rel_threshold_db": 1,
+            "region": "fine",
+            "level_db": -30.975,
+            "predicted_gr_db": 1.244
+          },
+          {
+            "step": 19,
+            "rel_threshold_db": 2,
+            "region": "fine",
+            "level_db": -29.975,
+            "predicted_gr_db": 1.763
+          },
+          {
+            "step": 20,
+            "rel_threshold_db": 3,
+            "region": "fine",
+            "level_db": -28.975,
+            "predicted_gr_db": 2.417
+          },
+          {
+            "step": 21,
+            "rel_threshold_db": 4,
+            "region": "fine",
+            "level_db": -27.975,
+            "predicted_gr_db": 3.195
+          },
+          {
+            "step": 22,
+            "rel_threshold_db": 5,
+            "region": "fine",
+            "level_db": -26.975,
+            "predicted_gr_db": 4.015
+          },
+          {
+            "step": 23,
+            "rel_threshold_db": 6,
+            "region": "fine",
+            "level_db": -25.975,
+            "predicted_gr_db": 4.853
+          },
+          {
+            "step": 24,
+            "rel_threshold_db": 7,
+            "region": "fine",
+            "level_db": -24.975,
+            "predicted_gr_db": 5.703
+          },
+          {
+            "step": 25,
+            "rel_threshold_db": 8,
+            "region": "fine",
+            "level_db": -23.975,
+            "predicted_gr_db": 6.556
+          },
+          {
+            "step": 26,
+            "rel_threshold_db": 10,
+            "region": "coarse",
+            "level_db": -21.975,
+            "predicted_gr_db": 8.271
+          },
+          {
+            "step": 27,
+            "rel_threshold_db": 12,
+            "region": "coarse",
+            "level_db": -19.975,
+            "predicted_gr_db": 9.988
+          },
+          {
+            "step": 28,
+            "rel_threshold_db": 14,
+            "region": "coarse",
+            "level_db": -17.975,
+            "predicted_gr_db": 11.704
+          },
+          {
+            "step": 29,
+            "rel_threshold_db": 16,
+            "region": "coarse",
+            "level_db": -15.975,
+            "predicted_gr_db": 13.42
+          }
+        ]
+      }
+    ]
+  },
+  "config": {
+    "carriers_hz": [
+      100.0,
+      1000.0
+    ],
+    "step_s": 1.5,
+    "ramp_s": 0.02,
+    "window_s": 1.0,
+    "gap_s": 8.0,
+    "recommended_attack_ms": 1.0,
+    "recommended_release_s": 1.2
+  },
+  "markers": {
+    "version": 1,
+    "sample_rate": 48000,
+    "click": {
+      "shape": "hann_windowed_cosine",
+      "freq_hz": 4000.0,
+      "duration_s": 0.001,
+      "length_samples": 49,
+      "peak_db": -30.0
+    },
+    "start": {
+      "samples": [
+        24000,
+        25920
+      ],
+      "spacing_s": 0.04,
+      "spacing_samples": 1920
+    },
+    "end": {
+      "samples": [
+        5185920,
+        5188800
+      ],
+      "spacing_s": 0.06,
+      "spacing_samples": 2880
+    },
+    "prefix_samples": 265920,
+    "prefix_s": 5.54,
+    "content_samples": 4872000,
+    "content_duration_s": 101.5,
+    "settle_s": 5.0,
+    "end_settle_s": 1.0
+  },
+  "peak_dbfs": -11.99
+}

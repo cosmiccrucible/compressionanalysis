@@ -19,10 +19,13 @@ Writes one folder per knob setting; each is a session dir for
                                       (attack knob in ms, release 0.1 s)
     xcheck_a30_r0.6                   01_main/  (attack 30 ms, release 0.6 s)
     dyn_r1.2                          02_dynamics/ (optional, attack 1 ms, release 1.2 s)
+    dist_in dist_out                  01_distortion/ probe.wav probe.json settings.json
+                                      (attack 1 ms, release 1.2 s; COMPRESSOR in / out)
     SESSION.md                        playback order (copy of docs/SSL_KNOB_SESSION.md)
 
-The attack probe levels come from the measured model's static curve (about 6 and
-12 dB GR). WAVs are gitignored.
+The attack and distortion probe levels come from the measured model's static curve.
+WAVs are gitignored. With --only-distortion only dist_in, dist_out and SESSION.md
+are written (the other folders are left untouched).
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from complens.attack_probe import AttackConfig, write_attack_probe  # noqa: E402
+from complens.distortion_probe import DistortionConfig, write_distortion_probe  # noqa: E402
 from complens.model import load_params  # noqa: E402
 
 PANEL = {"threshold": -15, "ratio": 4, "makeup_db": 0}
@@ -44,13 +48,13 @@ RELEASES = (0.1, 0.3, 0.6, 1.2)
 ATTACKS = (0.1, 0.3, 1, 3, 10, 30)
 
 
-def settings(attack_ms: float, release_s: float, note: str) -> dict:
+def settings(attack_ms: float, release_s: float, note: str, compressor: str = "in") -> dict:
     return {
         "unit": "Audioscape Comp (SSL-style VCA bus compressor), mono capture",
         "threshold": PANEL["threshold"], "ratio": PANEL["ratio"],
         "attack_ms": attack_ms, "release": f"{release_s:g} s",
         "release_ms": release_s * 1000.0, "makeup_db": PANEL["makeup_db"],
-        "compressor": "in",
+        "compressor": compressor,
         "notes": note,
     }
 
@@ -72,6 +76,8 @@ def main() -> int:
                     help="measured model.json (default <src>/01_main/analysis/model.json)")
     ap.add_argument("--carrier-hz", type=float, default=4000.0,
                     help="attack probe carrier (default 4000: resolves rises down to about 0.2 ms; 1000 floors at about 0.5 ms)")
+    ap.add_argument("--only-distortion", action="store_true",
+                    help="write only dist_in, dist_out and SESSION.md (keep the other folders as they are)")
     ap.add_argument("--no-markers", action="store_true", help="omit the alignment clicks")
     args = ap.parse_args()
     out, src = Path(args.out), Path(args.src)
@@ -87,23 +93,37 @@ def main() -> int:
     params = load_params(model_path)
     out.mkdir(parents=True, exist_ok=True)
 
-    cfg = AttackConfig(carrier_hz=args.carrier_hz)
-    wav, js, man = write_attack_probe(out / "atk_0.1" / "01_attack", params, cfg,
-                                      markers=not args.no_markers)
-    atk_files = {"probe.wav": wav, "probe.json": js}
-    atk_s = man["duration"]
+    markers = not args.no_markers
+    dwav, djs, dman = write_distortion_probe(out / "dist_in" / "01_distortion", params,
+                                             DistortionConfig(), markers=markers)
+    dist_files = {"probe.wav": dwav, "probe.json": djs}
+    dist_s = dman["duration"]
     main_s = json.loads(main_files["probe.json"].read_text())["duration"]
     dyn_s = json.loads(dyn_files["dynamics.json"].read_text())["duration"]
+    note = "distortion probe, attack 1 ms, release 1.2 s, COMPRESSOR "
+    put(out / "dist_in" / "01_distortion", dist_files,
+        settings(1, 1.2, note + "in", compressor="in"))
+    put(out / "dist_out" / "01_distortion", dist_files,
+        settings(1, 1.2, note + "out (bypass reference; the only change from dist_in)", compressor="out"))
 
-    for r in RELEASES:
-        put(out / f"rel_{r:g}" / "01_main", main_files, settings(1, r, "release sweep, attack 1 ms"))
-    for a in ATTACKS:
-        d = out / f"atk_{a:g}" / "01_attack"
-        put(d, atk_files, settings(a, 0.1, "attack sweep, release 0.1 s"))
-    put(out / "xcheck_a30_r0.6" / "01_main", main_files,
-        settings(30, 0.6, "cross-check, attack 30 ms, release 0.6 s"))
-    put(out / "dyn_r1.2" / "02_dynamics", dyn_files,
-        settings(1, 1.2, "optional: release memory check at release 1.2 s"))
+    if args.only_distortion:
+        atk_s = json.loads((out / "atk_0.1" / "01_attack" / "probe.json").read_text())["duration"]
+        man = json.loads((out / "atk_0.1" / "01_attack" / "probe.json").read_text())
+    else:
+        cfg = AttackConfig(carrier_hz=args.carrier_hz)
+        wav, js, man = write_attack_probe(out / "atk_0.1" / "01_attack", params, cfg,
+                                          markers=markers)
+        atk_files = {"probe.wav": wav, "probe.json": js}
+        atk_s = man["duration"]
+        for r in RELEASES:
+            put(out / f"rel_{r:g}" / "01_main", main_files, settings(1, r, "release sweep, attack 1 ms"))
+        for a in ATTACKS:
+            d = out / f"atk_{a:g}" / "01_attack"
+            put(d, atk_files, settings(a, 0.1, "attack sweep, release 0.1 s"))
+        put(out / "xcheck_a30_r0.6" / "01_main", main_files,
+            settings(30, 0.6, "cross-check, attack 30 ms, release 0.6 s"))
+        put(out / "dyn_r1.2" / "02_dynamics", dyn_files,
+            settings(1, 1.2, "optional: release memory check at release 1.2 s"))
     sheet = ROOT / "docs" / "SSL_KNOB_SESSION.md"
     if sheet.exists():
         shutil.copy2(sheet, out / "SESSION.md")
@@ -113,11 +133,17 @@ def main() -> int:
     print(f"  bed {plan['bed_db']:.2f} dBFS; " + "; ".join(
         f"{l['depth_db']:g} dB GR at {l['level_db']:.2f} dBFS (predicted {l['predicted_gr_db']:.2f})"
         for l in plan["levels"]))
-    print(f"  attack probe {atk_s:.1f} s, main probe {main_s:.1f} s, dynamics probe {dyn_s:.1f} s")
+    print(f"  attack probe {atk_s:.1f} s, main probe {main_s:.1f} s, dynamics probe {dyn_s:.1f} s, "
+          f"distortion probe {dist_s:.1f} s")
     n_main, n_atk = len(RELEASES) + 1, len(ATTACKS)
-    total = n_main * main_s + n_atk * atk_s
-    print(f"  playback: {n_main} x main + {n_atk} x attack = {total:.0f} s ({total / 60:.1f} min); "
-          f"with dynamics {(total + dyn_s) / 60:.1f} min")
+    total = n_main * main_s + n_atk * atk_s + 2 * dist_s
+    print(f"  playback: {n_main} x main + {n_atk} x attack + 2 x distortion = {total:.0f} s "
+          f"({total / 60:.1f} min); with dynamics {(total + dyn_s) / 60:.1f} min")
+    for c in dman["plan"]["carriers"]:
+        st = c["steps"]
+        print(f"  distortion {c['freq_hz']:g} Hz: {len(st)} steps, threshold level "
+              f"{c['threshold_level_db']:.2f} dBFS, {st[0]['level_db']:.2f} ... {st[-1]['level_db']:.2f} dBFS, "
+              f"GR 0 ... {st[-1]['predicted_gr_db']:.1f} dB")
     return 0
 
 

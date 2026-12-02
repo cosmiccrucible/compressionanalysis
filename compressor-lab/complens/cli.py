@@ -221,6 +221,7 @@ def _session_entries(session_dir: Path) -> list[tuple[str, Path, Path]]:
     for sub, wav, man in (("00_calibration", "calibration.wav", "calibration.json"),
                           ("01_main", "probe.wav", "probe.json"),
                           ("01_attack", "probe.wav", "probe.json"),
+                          ("01_distortion", "probe.wav", "probe.json"),
                           ("02_dynamics", "probe.wav", "dynamics.json")):
         if (session_dir / sub / wav).exists() and (session_dir / sub / man).exists():
             found.append((sub, session_dir / sub / wav, session_dir / sub / man))
@@ -323,6 +324,49 @@ def cmd_analyze_attack(args: argparse.Namespace) -> int:
     for r in res["static"]:
         print(f"  static {r['tag']:<5} {r['direction']:<5} {r['level_db']:7.2f} dBFS: "
               f"GR {r.get('gr_db')} dB (predicted {r.get('predicted_gr_db')})")
+    return 0
+
+
+def cmd_analyze_distortion(args: argparse.Namespace) -> int:
+    from .distortion_probe import analyze_distortion, save_distortion
+    try:
+        model = load_params(args.model) if args.model else None
+        res = analyze_distortion(args.probe, args.recorded, args.manifest, args.bypass, model)
+    except (ValueError, FileNotFoundError, StopIteration) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    jp, mp = save_distortion(res, args.out)
+    print(f"wrote {jp}")
+    print(f"wrote {mp}")
+    if res.get("markers"):
+        _print_markers(res["markers"])
+    key = "m1_in" if args.bypass else "m2"
+    for c in res["carriers"]:
+        print(f"  {c['freq_hz']:g} Hz ({key}: GR-element THD dB, '<' = below floor)")
+        for s in c["steps"]:
+            m = s.get(key)
+            if m is None:
+                continue
+            val = f"<{m['floor_db']:.0f}" if m.get("flagged") else f"{m['thd_db']:.1f}"
+            print(f"    in {s['level_db']:7.2f} dBFS  GR {s['gr_db']:6.2f} dB  THD {s['thd_db']:7.1f}  "
+                  f"GR-element {val}")
+    return 0
+
+
+def cmd_distortion_vs_release(args: argparse.Namespace) -> int:
+    from .distortion_probe import distortion_vs_release, save_release
+    try:
+        res = distortion_vs_release(args.dirs, sub=args.sub)
+    except (ValueError, FileNotFoundError, StopIteration, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    jp, mp = save_release(res, args.out)
+    print(f"wrote {jp}")
+    print(f"wrote {mp}")
+    for r in res["runs"]:
+        print(f"  {r['label']} (release {r['release_ms']} ms): " + ", ".join(
+            f"{t['freq_hz']:g} Hz {t['thd_db']:.1f}" + ("" if t.get("above_floor", True) else "?")
+            for t in r["tones"]))
     return 0
 
 
@@ -576,7 +620,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "recorded.wav per file")
     sp.add_argument("take", help="the long recording")
     sp.add_argument("--session-dir", default=None,
-                    help="discover 00_calibration, 01_main, 01_attack, 02_dynamics (wav + json) here and "
+                    help="discover 00_calibration, 01_main, 01_attack, 01_distortion, 02_dynamics (wav + json) here and "
                          "write <sub>/recorded.wav and split_report.json in it")
     sp.add_argument("--probe", action="append", default=None, metavar="WAV[,MANIFEST]",
                     help="a probe file that was played (repeatable); manifest default: "
@@ -601,6 +645,25 @@ def build_parser() -> argparse.ArgumentParser:
                          "release_ms from settings.json next to the recording, else 100")
     aa.add_argument("--manifest", default=None, help="probe manifest (default probe.json next to the probe)")
     aa.set_defaults(func=cmd_analyze_attack)
+
+    ad = sub.add_parser("analyze-distortion",
+                        help="analyse a recording of the distortion probe (01_distortion): "
+                             "harmonics, THD and the gain-reduction element's share")
+    ad.add_argument("probe", help="the distortion probe.wav that was played")
+    ad.add_argument("recorded", help="the recording with the COMPRESSOR switch in (from split-session)")
+    ad.add_argument("--out", required=True, help="output directory (distortion.json, distortion_report.md)")
+    ad.add_argument("--bypass", default=None,
+                    help="recording of the same probe with the COMPRESSOR switch out (enables method 1)")
+    ad.add_argument("--model", default=None, help="model.json: also report the model's predicted GR per step")
+    ad.add_argument("--manifest", default=None, help="probe manifest (default probe.json next to the probe)")
+    ad.set_defaults(func=cmd_analyze_distortion)
+
+    dr = sub.add_parser("distortion-vs-release",
+                        help="THD of the main probe's sidechain tones (40 Hz ... 10 kHz) per release setting")
+    dr.add_argument("dirs", nargs="+", help="session folders (e.g. rel_0.1 rel_0.3 ...) with <sub>/recorded.wav")
+    dr.add_argument("--sub", default="01_main", help="probe folder inside each session folder")
+    dr.add_argument("--out", required=True, help="output directory (distortion_vs_release.json / .md)")
+    dr.set_defaults(func=cmd_distortion_vs_release)
 
     fr = sub.add_parser("fit-release",
                         help="fit the release shape (exponential / linear / mixed in dB) "
