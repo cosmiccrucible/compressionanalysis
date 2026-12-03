@@ -1,9 +1,9 @@
-"""Flat float-array model format for the CompLens runtime node (version 2).
+"""Flat float-array model format for the CompLens runtime node (version 3).
 
 Layout (all float32 values, see docs/hise-node-design.md):
 
     [0] magic 7031
-    [1] format version (1)
+    [1] format version (1, 2 or 3)
     [2] total length N
     [3 .. 3+S)            scalar block, order = SCALARS
     then  curve           count, 64 x (overDb, grDb)
@@ -11,10 +11,19 @@ Layout (all float32 values, see docs/hise-node-design.md):
     then  sc filters      count, 2 x (kind, freqHz, q, gainDb)
     then  output table    count, range, 129 values   (end of version 1, 335 floats)
     then  extension block extCount, release_lin_db_s  (version 2, 337 floats)
+    then  behaviours      count (0..3), default index, 3 x BLOCK_SIZE  (version 3, 537 floats)
 
-Version 2 = version 1 unchanged + the extension block. The encoder always
-writes version 2; the decoder also accepts version 1 (release_lin_db_s = 0).
-Future fields are appended to the extension block and bump the version.
+Version 2 = version 1 unchanged + the extension block. Version 3 = version 2 + the
+switchable-release section: up to 3 release behaviour blocks (see BLOCK_FIELDS), the
+index of the default one and, in each block, its name id (fixed / auto / opto) and
+measured flag. The blocks are stored in display order (measured first), the index of
+a behaviour is its position, and the node's "Release Type" parameter selects it.
+In a version 3 file the scalar block (release fields, attack) describes the default
+behaviour, so it is also the reference for the node's Attack and Release knobs.
+The encoder writes version 2 for a model without behaviours and without the opto
+release mode (so those arrays are unchanged), version 3 otherwise; the decoder also
+accepts version 1 (release_lin_db_s = 0) and version 2.
+Future fields are appended and bump the version.
 
 hise/ThirdParty/src/CompLensCore.h mirrors this layout (enum Scalar and the
 offsets in namespace format). tests/test_node_format.py checks that the
@@ -31,11 +40,13 @@ from typing import Any
 import numpy as np
 
 from .export import _clean_curve
-from .model import CompressorParams
+from .model import (RELEASE_BEHAVIOUR_NAMES, RELEASE_BLOCK_FIELDS, CompressorParams,
+                    behaviour_order, behaviour_params, default_behaviour, opto_branch_count)
 from .profiles import _v, get_profile
 
 MAGIC = 7031.0
-VERSION = 2
+VERSION = 3
+VERSION_2 = 2
 VERSION_1 = 1
 HEADER = 3
 
@@ -48,7 +59,7 @@ TABLE_VALUES = 129
 TOPOLOGY = ("feedforward", "feedback")
 DETECTOR = ("peak", "rms")
 STEREO_LINK = ("max", "mean", "sum", "independent")
-RELEASE_MODE = ("single", "program", "dual", "auto")
+RELEASE_MODE = ("single", "program", "dual", "auto", "opto")   # "opto" only in version 3
 OUTPUT_STAGE = ("none", "tanh", "clip", "table")
 SIDECHAIN_SOURCE = ("input", "output", "external")
 FILTER_KIND = ("highpass", "lowpass", "peaking", "lowshelf", "highshelf")
@@ -95,8 +106,29 @@ TABLE_OFFSET = FILTER_OFFSET + 1 + 4 * FILTER_SLOTS
 LENGTH_V1 = TABLE_OFFSET + 2 + TABLE_VALUES   # 335
 EXT_OFFSET = LENGTH_V1
 EXT_COUNT = 1                                  # fields in the version 2 extension
-LENGTH = EXT_OFFSET + 1 + EXT_COUNT            # 337
+LENGTH = EXT_OFFSET + 1 + EXT_COUNT            # 337, length of a version 2 array
+LENGTH_V2 = LENGTH
 
+# Version 3: behaviour section after the version 2 extension block.
+MAX_BEHAVIOURS = 3
+MAX_OPTO_BRANCHES = 4
+BEHAVIOUR_OFFSET = LENGTH_V2                   # [count, default, 3 x BLOCK_SIZE]
+BLOCK_FIELDS = (
+    "name", "measured", "attack_ms",
+    "release_mode", "release_ms", "release_lin_db_s", "release_fast_ms", "release_slow_ms",
+    "release_fast_fraction", "release_memory_ms", "release_auto_depth", "release_auto_curve",
+    "hold_ms", "tau_count",
+) + tuple(f"tau_{i}_{k}" for i in range(TAU_POINTS) for k in ("gr", "ms")) + (
+    "opto_k",
+) + tuple(f"opto_weight_{i}" for i in range(MAX_OPTO_BRANCHES))   + tuple(f"opto_charge_{i}" for i in range(MAX_OPTO_BRANCHES))   + tuple(f"opto_release_{i}" for i in range(MAX_OPTO_BRANCHES)) + (
+    "opto_dose_k", "opto_level_k", "opto_hist_k", "opto_hist_mid", "opto_creep",
+    "opto_combine", "opto_lin_db_s",
+)
+BLOCK_SIZE = len(BLOCK_FIELDS)                 # 66
+_B = {name: i for i, name in enumerate(BLOCK_FIELDS)}
+LENGTH_V3 = BEHAVIOUR_OFFSET + 2 + MAX_BEHAVIOURS * BLOCK_SIZE   # 537
+
+RELEASE_TYPE = "Release Type"   # discrete behaviour selector, version 3 models only
 NODE_PARAMETERS = ("Input", "Threshold", "Ratio", "Knee", "Attack", "Release",
                    "Makeup", "Mix", "Stereo Link", "SC Source", "SC HPF", "SC LPF")
 
@@ -190,14 +222,86 @@ def _scalar_values(p: CompressorParams) -> dict[str, float]:
     }
 
 
-def encode(p: CompressorParams, legacy_curve: bool = False) -> list[float]:
-    """Flatten a model to the version 2 float array (float32-exact values).
+def behaviour_label(name: str, measured: bool = True) -> str:
+    """Display name of a behaviour in the Release parameter ("Fixed", "Opto (inferred)")."""
+    return name.capitalize() + ("" if measured else " (inferred)")
+
+
+def effective_behaviours(p: CompressorParams) -> tuple[list[tuple[str, dict[str, Any], CompressorParams]], int]:
+    """([(name, block, resolved model)] in display order, default index) of a model.
+
+    A model without release_behaviours has none, except that an opto-mode model gets one
+    synthesised "opto" behaviour (the node format needs the opto fields in a block)."""
+    if p.release_behaviours:
+        order = behaviour_order(p)
+        default = default_behaviour(p)
+        out = [(n, p.release_behaviours[n], behaviour_params(p, n)) for n in order]
+        return out, order.index(default)
+    if p.release_mode == "opto":
+        block = {f: getattr(p, f) for f in RELEASE_BLOCK_FIELDS}
+        block["measured"] = True
+        return [("opto", block, p)], 0
+    return [], 0
+
+
+def _block_floats(name: str, block: dict[str, Any], r: CompressorParams) -> list[float]:
+    v = [0.0] * BLOCK_SIZE
+    v[_B["name"]] = float(RELEASE_BEHAVIOUR_NAMES.index(name))
+    v[_B["measured"]] = 1.0 if block.get("measured", True) else 0.0
+    v[_B["attack_ms"]] = _fin(r.attack_ms)   # always the resolved attack (never 0 = inherit)
+    v[_B["release_mode"]] = _enum(RELEASE_MODE, r.release_mode, "release_mode")
+    for f in ("release_ms", "release_fast_ms", "release_slow_ms", "release_fast_fraction",
+              "release_memory_ms", "release_auto_depth", "release_auto_curve", "hold_ms"):
+        v[_B[f]] = _fin(getattr(r, f))
+    v[_B["release_lin_db_s"]] = max(0.0, _fin(r.release_lin_db_s))
+    taus = _resample_pairs([(float(a), float(b)) for a, b in r.release_taus_ms], TAU_POINTS)
+    v[_B["tau_count"]] = float(len(taus))
+    for i, (a, b) in enumerate(taus):
+        v[_B[f"tau_{i}_gr"]] = _fin(a)
+        v[_B[f"tau_{i}_ms"]] = _fin(b)
+    if r.release_mode == "opto":
+        k = opto_branch_count(r)
+        if k > MAX_OPTO_BRANCHES:
+            raise ValueError(f"the node format holds at most {MAX_OPTO_BRANCHES} opto branches")
+        v[_B["opto_k"]] = float(k)
+        for i in range(k):
+            v[_B[f"opto_weight_{i}"]] = _fin(r.opto_weights[i])
+            v[_B[f"opto_charge_{i}"]] = _fin(r.opto_charge_ms[i])
+            v[_B[f"opto_release_{i}"]] = _fin(r.opto_release_ms[i])
+        v[_B["opto_dose_k"]] = _fin(r.opto_dose_k)
+        v[_B["opto_level_k"]] = _fin(r.opto_level_k)
+        v[_B["opto_hist_k"]] = _fin(r.opto_hist_k)
+        v[_B["opto_hist_mid"]] = 1.0 if r.opto_hist_mid else 0.0
+        v[_B["opto_creep"]] = _fin(r.opto_creep)
+        v[_B["opto_combine"]] = 1.0 if r.opto_combine == "max" else 0.0
+        v[_B["opto_lin_db_s"]] = _fin(r.opto_lin_db_s)
+    return v
+
+
+def encode(p: CompressorParams, legacy_curve: bool = False,
+           version: int | None = None) -> list[float]:
+    """Flatten a model to the float array (float32-exact values).
+
+    version None = 2 for a model without release behaviours and without the opto release
+    mode (the array is then exactly the version 2 one), 3 otherwise; 3 can be forced.
+    The scalar block (and the taus / lin release fields) describe the default behaviour.
 
     legacy_curve=True uses export._clean_curve(p.curve, 64) exactly as the
     generated C++ header does (drops the sub-threshold part of the curve).
     """
-    sv = _scalar_values(p)
-    data: list[float] = [MAGIC, float(VERSION), float(LENGTH)]
+    beh, default_idx = effective_behaviours(p)
+    if len(beh) > MAX_BEHAVIOURS:
+        raise ValueError(f"the node format holds at most {MAX_BEHAVIOURS} behaviours")
+    if version is None:
+        version = 3 if beh else 2
+    if version not in (2, 3):
+        raise ValueError("encode writes version 2 or 3")
+    if beh and version == 2:
+        raise ValueError("release behaviours and the opto release mode need version 3")
+    top = beh[default_idx][2] if beh else p     # release fields of the default behaviour
+    length = LENGTH_V3 if version == 3 else LENGTH_V2
+    sv = _scalar_values(top)
+    data: list[float] = [MAGIC, float(version), float(length)]
     data.extend(_fin(sv[name]) for name in SCALARS)
 
     if p.curve:
@@ -211,7 +315,7 @@ def encode(p: CompressorParams, legacy_curve: bool = False) -> list[float]:
         a, b = curve[i] if i < len(curve) else (0.0, 0.0)
         data.extend((_fin(a), _fin(b)))
 
-    taus = [(float(a), float(b)) for a, b in p.release_taus_ms]
+    taus = [(float(a), float(b)) for a, b in top.release_taus_ms]
     taus = _resample_pairs(taus, TAU_POINTS)
     data.append(float(len(taus)))
     for i in range(TAU_POINTS):
@@ -244,9 +348,16 @@ def encode(p: CompressorParams, legacy_curve: bool = False) -> list[float]:
         data.append(_fin(table[i]) if i < len(table) else 0.0)
 
     data.append(float(EXT_COUNT))
-    data.append(max(0.0, _fin(p.release_lin_db_s)))
+    data.append(max(0.0, _fin(top.release_lin_db_s)))
 
-    assert len(data) == LENGTH, (len(data), LENGTH)
+    if version == 3:
+        data.append(float(len(beh)))
+        data.append(float(default_idx))
+        for name, block, r in beh:
+            data.extend(_block_floats(name, block, r))
+        data.extend([0.0] * ((MAX_BEHAVIOURS - len(beh)) * BLOCK_SIZE))
+
+    assert len(data) == length, (len(data), length)
     return [_f32(v) for v in data]
 
 
@@ -257,7 +368,9 @@ def decode(data: list[float]) -> dict[str, Any]:
     if data[0] != MAGIC:
         raise ValueError("bad magic")
     if data[1] == float(VERSION):
-        length = LENGTH
+        length = LENGTH_V3
+    elif data[1] == float(VERSION_2):
+        length = LENGTH_V2
     elif data[1] == float(VERSION_1):
         length = LENGTH_V1
     else:
@@ -268,7 +381,7 @@ def decode(data: list[float]) -> dict[str, Any]:
         raise ValueError("non-finite value")
     out: dict[str, Any] = {"version": int(data[1]), "length": int(data[2])}
     lin = 0.0
-    if length == LENGTH:
+    if length >= LENGTH_V2:
         if data[EXT_OFFSET] < 1.0 or data[EXT_OFFSET] != math.floor(data[EXT_OFFSET]):
             raise ValueError("bad extension count")
         lin = float(data[EXT_OFFSET + 1])
@@ -277,6 +390,9 @@ def decode(data: list[float]) -> dict[str, Any]:
     out["release_lin_db_s"] = lin
     scalars = {name: data[HEADER + i] for i, name in enumerate(SCALARS)}
     out["scalars"] = scalars
+    if not (0.0 <= scalars["release_mode"] <= (4.0 if length == LENGTH_V3 else 3.0)) \
+            or scalars["release_mode"] != math.floor(scalars["release_mode"]):
+        raise ValueError("bad release_mode")
     enums = {"topology": TOPOLOGY, "detector": DETECTOR, "release_mode": RELEASE_MODE,
              "knee_shape": KNEE_SHAPE, "sidechain_source": SIDECHAIN_SOURCE,
              "stereo_link": STEREO_LINK, "output_stage": OUTPUT_STAGE}
@@ -295,13 +411,82 @@ def decode(data: list[float]) -> dict[str, Any]:
     n = int(data[TABLE_OFFSET])
     out["output_table_range"] = data[TABLE_OFFSET + 1]
     out["output_table"] = list(data[TABLE_OFFSET + 2: TABLE_OFFSET + 2 + n])
+    out["behaviours"] = []
+    out["default_behaviour"] = 0
+    if length == LENGTH_V3:
+        _decode_behaviours(data, out)
     return out
+
+
+def _is_int(v: float, lo: int, hi: int) -> bool:
+    return lo <= v <= hi and v == math.floor(v)
+
+
+def _decode_behaviours(data: list[float], out: dict[str, Any]) -> None:
+    count = data[BEHAVIOUR_OFFSET]
+    default = data[BEHAVIOUR_OFFSET + 1]
+    if not _is_int(count, 0, MAX_BEHAVIOURS):
+        raise ValueError("bad behaviour count")
+    count = int(count)
+    if not _is_int(default, 0, max(count - 1, 0)):
+        raise ValueError("bad default behaviour")
+    out["default_behaviour"] = int(default)
+    if count == 0 and out["scalars"]["release_mode"] == 4.0:
+        raise ValueError("release_mode opto without a behaviour block")
+    seen: set[int] = set()
+    for b in range(count):
+        o = BEHAVIOUR_OFFSET + 2 + b * BLOCK_SIZE
+        v = {name: data[o + i] for name, i in _B.items()}
+        if not _is_int(v["name"], 0, len(RELEASE_BEHAVIOUR_NAMES) - 1) or int(v["name"]) in seen:
+            raise ValueError("bad behaviour name")
+        seen.add(int(v["name"]))
+        if not _is_int(v["measured"], 0, 1) or not _is_int(v["opto_hist_mid"], 0, 1) \
+                or not _is_int(v["opto_combine"], 0, 1):
+            raise ValueError("bad behaviour flag")
+        if not _is_int(v["release_mode"], 0, 4) or not _is_int(v["tau_count"], 0, TAU_POINTS) \
+                or not _is_int(v["opto_k"], 0, MAX_OPTO_BRANCHES):
+            raise ValueError("bad behaviour enum or count")
+        for f in ("attack_ms", "release_lin_db_s", "release_ms", "hold_ms", "opto_dose_k",
+                  "opto_level_k", "opto_hist_k", "opto_creep", "opto_lin_db_s"):
+            if v[f] < 0.0:
+                raise ValueError(f"negative {f}")
+        mode = int(v["release_mode"])
+        k = int(v["opto_k"])
+        if mode == 4:
+            if k < 1:
+                raise ValueError("opto behaviour without branches")
+            if k < 2 and (v["opto_dose_k"] > 0 or v["opto_hist_k"] > 0 or v["opto_hist_mid"] > 0
+                          or v["opto_lin_db_s"] > 0):
+                raise ValueError("opto refinements need at least two branches")
+        d: dict[str, Any] = {
+            "name": RELEASE_BEHAVIOUR_NAMES[int(v["name"])], "measured": bool(v["measured"]),
+            "attack_ms": v["attack_ms"], "release_mode": RELEASE_MODE[mode],
+            "release_taus": [(v[f"tau_{i}_gr"], v[f"tau_{i}_ms"]) for i in range(int(v["tau_count"]))],
+        }
+        for f in ("release_ms", "release_lin_db_s", "release_fast_ms", "release_slow_ms",
+                  "release_fast_fraction", "release_memory_ms", "release_auto_depth",
+                  "release_auto_curve", "hold_ms"):
+            d[f] = v[f]
+        if mode == 4:
+            d["opto"] = {
+                "weights": [v[f"opto_weight_{i}"] for i in range(k)],
+                "charge_ms": [v[f"opto_charge_{i}"] for i in range(k)],
+                "release_ms": [v[f"opto_release_{i}"] for i in range(k)],
+                "dose_k": v["opto_dose_k"], "level_k": v["opto_level_k"],
+                "hist_k": v["opto_hist_k"], "hist_mid": bool(v["opto_hist_mid"]),
+                "creep": v["opto_creep"], "combine": "max" if v["opto_combine"] else "sum",
+                "lin_db_s": v["opto_lin_db_s"],
+            }
+        out["behaviours"].append(d)
 
 
 def node_parameters(p: CompressorParams) -> dict[str, float]:
     """Model default for every node parameter (profiles._v semantics)."""
     sv = _scalar_values(p)
-    return {
+    beh, default_idx = effective_behaviours(p)
+    if beh:
+        p = beh[default_idx][2]     # knob defaults describe the default behaviour
+    out = {
         "Input": _v(p, "input_gain_db"),
         "Threshold": _v(p, "threshold_db"),
         "Ratio": _v(p, "ratio"),
@@ -315,6 +500,9 @@ def node_parameters(p: CompressorParams) -> dict[str, float]:
         "SC HPF": _v(p, "sc_hpf_hz"),
         "SC LPF": _v(p, "sc_lpf_hz"),
     }
+    if beh:
+        out[RELEASE_TYPE] = float(default_idx)   # index into the behaviours (display order)
+    return out
 
 
 def _short(v: float) -> float:
@@ -325,14 +513,23 @@ def _short(v: float) -> float:
 def write_node_json(p: CompressorParams, path: str | Path, profile: str = "clone") -> Path:
     get_profile(profile, p)  # validates the profile name
     data = encode(p)
-    doc = {
+    doc: dict[str, Any] = {
         "format": "complens-node",
-        "version": VERSION,
+        "version": int(data[1]),
         "name": p.name,
         "profile": profile,
         "data": [_short(v) for v in data],
         "parameters": {k: _short(v) for k, v in node_parameters(p).items()},
     }
+    beh, default_idx = effective_behaviours(p)
+    if beh:
+        doc["release"] = {
+            "parameter": RELEASE_TYPE,
+            "default": default_idx,
+            "behaviours": [{"name": n, "label": behaviour_label(n, bool(b.get("measured", True))),
+                            "measured": bool(b.get("measured", True)),
+                            "source": str(b.get("source", ""))} for n, b, _ in beh],
+        }
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, indent=2), encoding="utf-8")

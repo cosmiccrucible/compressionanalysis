@@ -94,6 +94,49 @@ changes.
 For a native wrapper, `UniversalCompressor::setParameter(int, float)` uses the
 same index order, so it can be bound directly to a HISE parameter array.
 
+### Release behaviours (node format version 3)
+
+A model may carry up to three release behaviours (`release_behaviours` in the model:
+`fixed`, `auto`, `opto`; `release_default` names the one that is active at load). The
+export then replaces the Release time control by a discrete **Release** selector: one
+value per behaviour, measured behaviours first, inferred ones labelled (for example
+`Fixed (measured)`, `Auto (measured)`, `Opto (inferred)`; the names are listed in
+README.txt and, for the scriptnode node, in the `release` entry of `*.node.json`). A
+model with a single behaviour keeps the Release time control and its output is
+unchanged, except that a model using a linear release, a hold in the SNEX header or a
+program release table now generates the extended code (single behaviour) so that it
+matches the C++ core.
+
+- Generated headers: `setParameter` for the selector calls `setReleaseBehaviour(index)`
+  (C++ header) / the same method in the SNEX struct.
+- scriptnode node (`CompLensComp`): the selector is parameter 13, **Release Type**
+  (`Release` is already the ms knob there). The Release knob scales the release time
+  constants of every behaviour by Release / (model Release); the Attack knob is scaled by
+  the block attack / model attack. `complens_loader.js` accepts versions 1 to 3 and
+  `getReleaseBehaviours(doc)` returns the names.
+- State at a switch (no gain step is added by the switch itself): single sets the gain
+  reduction and clears the hold; dual splits it as fast = g*f, slow = g*(1-f); legacy
+  auto sets fast, slow and memory to g; opto carries and rescales the branch states when
+  the old behaviour is opto with the same structure, else distributes g over the branches
+  (sum form g*w_i/sum(w), max form g*w_i/max(w)).
+- Carry-over notes: a sum-to-max (or max-to-sum) opto switch with the same structure keeps and rescales
+  the branch states, and with them the dose and history state, so there is no step but the release
+  speed after the switch is that of the new form. Switching during a hold ends the hold (the new
+  behaviour starts with hold = 0).
+- Attack: every behaviour block carries its resolved attack (a block without its own override
+  inherits the model's top-level attack when the file is written). The Attack knob scales it by
+  block attack / default attack and is kept across switches, in the core and in both generated
+  headers.
+- Switch index: an out-of-range index is clamped to 0 .. count-1 (Python, CompLensCore and both
+  headers alike); an unknown name raises ValueError in Python.
+- Header precision: the extended generated code computes the release coefficient and the
+  release recursion in double. The header parity tolerance is 0.02 dB for the whole-file maximum.
+- The opto state is kept in double precision in the generated code (float32 stalls the
+  slow branches).
+- Parity: `tools/cpp_parity/release_parity.py` renders wizard probe audio through the
+  Python model, `CompLensCore.h` (MSVC) and the generated headers (`--headers cpp|snex`;
+  the SNEX header is compiled as plain C++ through `header_snex_shim.h`).
+
 ### Compiling to C++
 
 For a release build, use HISE's network compiler / `compile_networks` workflow.

@@ -1,11 +1,12 @@
 // CompLensComp.h - scriptnode third-party node: CompLens runtime compressor.
 //
 // Wraps complens::runtime::Compressor (src/CompLensCore.h). The model is a flat
-// float array (CompLens node format version 2, 337 floats; version 1, 335
-// floats, is still accepted) that lives in the node's SliderPack; load a *.node.json into it with hise/Scripts/complens_loader.js.
+// float array (CompLens node format version 3, 537 floats; versions 2, 337
+// floats, and 1, 335 floats, are still accepted) that lives in the node's SliderPack; load a
+// *.node.json into it with hise/Scripts/complens_loader.js.
 //
 // Data slots (declare them in the node editor / network):
-//   SliderPack 0    the model (337 floats, or 335 for a version 1 model)
+//   SliderPack 0    the model (537 floats, 337 for a version 2 model, 335 for version 1)
 //   DisplayBuffer 0 gain-reduction meter: linear block minimum gain, 1.0 = none
 //                   (designer meterData entry "Gain reduction - slot N")
 //
@@ -18,7 +19,14 @@
 //
 // Parameters (indices fixed, names are used by the loader script):
 //   0 Input  1 Threshold  2 Ratio  3 Knee  4 Attack  5 Release  6 Makeup
-//   7 Mix  8 Stereo Link  9 SC Source  10 SC HPF  11 SC LPF  12 Bypass
+//   7 Mix  8 Stereo Link  9 SC Source  10 SC HPF  11 SC LPF  12 Bypass  13 Release Type
+//
+// Release Type (version 3 models) selects the release behaviour: the index into the
+// behaviour blocks of the model, in display order (measured behaviours first; the
+// *.node.json "release" entry lists the names). The new behaviour starts at the current gain
+// reduction (no gain step). A model with fewer blocks ignores the higher values. The Release
+// knob (ms) stays the release time of the model's default behaviour: it scales the release
+// time constants of every behaviour by Release / (model Release).
 //
 // Pinned copy: place this file and src/CompLensCore.h in
 // <Project>/DspNetworks/ThirdParty/ (src/ keeps its sub folder).
@@ -63,10 +71,11 @@ template <int NV> struct CompLensComp : public data::base
     // The modulation output is the gain itself (0..1), so it is normalised.
     static constexpr bool isNormalisedModulation() { return true; };
 
-    // Longest supported format (version 2). The actual length is taken from the
-    // pack header (declared length 335 or 337); trailing sliders are ignored.
-    static constexpr int kModelLength = complens::runtime::format::kLength;     // 337
-    static constexpr int kModelLengthV1 = complens::runtime::format::kLengthV1; // 335
+    // Longest supported format (version 3). The actual length is taken from the
+    // pack header (declared length 335, 337 or 537); trailing sliders are ignored.
+    static constexpr int kModelLength = complens::runtime::format::kLengthV3;    // 537
+    static constexpr int kModelLengthV2 = complens::runtime::format::kLength;    // 337
+    static constexpr int kModelLengthV1 = complens::runtime::format::kLengthV1;  // 335
 
     enum Parameters
     {
@@ -83,6 +92,7 @@ template <int NV> struct CompLensComp : public data::base
         SCHpf,
         SCLpf,
         Bypass,
+        ReleaseType,
         NumParameters
     };
 
@@ -305,6 +315,14 @@ template <int NV> struct CompLensComp : public data::base
             p.setDefaultValue(getDefault(Bypass));
             data.add(std::move(p));
         }
+        {
+            // Release behaviour of a version 3 model (index into its blocks, measured first).
+            parameter::data p("Release Type");
+            registerCallback<ReleaseType>(p);
+            p.setParameterValueNames({ "Release 1", "Release 2", "Release 3" });
+            p.setDefaultValue(getDefault(ReleaseType));
+            data.add(std::move(p));
+        }
     }
 
 private:
@@ -327,6 +345,7 @@ private:
             case SCHpf:      return 20.0;
             case SCLpf:      return 20000.0;
             case Bypass:     return 0.0;
+            case ReleaseType: return 0.0;
             default:         return 0.0;
         }
     }
@@ -356,6 +375,7 @@ private:
             case SCHpf:      core.setSidechainHPF((float)v); break;
             case SCLpf:      core.setSidechainLPF((float)v); break;
             case Bypass:     bypassed = v > 0.5; break;
+            case ReleaseType: core.setReleaseBehaviour((int)std::lround(v)); break;
             default: break;
         }
     }
@@ -385,12 +405,14 @@ private:
 
         const float* src = static_cast<const float*>(this->externalData.data);
 
-        // Received length from the header: 335 (version 1) or 337 (version 2).
-        // Anything else is not a model; the core would reject it too.
+        // Received length from the header: 335 (version 1), 337 (version 2) or 537
+        // (version 3). Anything else is not a model; the core would reject it too.
         int len = 0;
 
         if (src[2] == static_cast<float>(kModelLengthV1))
             len = kModelLengthV1;
+        else if (src[2] == static_cast<float>(kModelLengthV2))
+            len = kModelLengthV2;
         else if (src[2] == static_cast<float>(kModelLength))
             len = kModelLength;
 
@@ -471,8 +493,8 @@ private:
     MeterOut meter;
     snex::ModValue modValue;
 
-    std::array<float, (size_t)complens::runtime::format::kLength> lastModelData = {};
-    std::array<float, (size_t)complens::runtime::format::kLength> pendingModelData = {};
+    std::array<float, (size_t)complens::runtime::format::kLengthV3> lastModelData = {};
+    std::array<float, (size_t)complens::runtime::format::kLengthV3> pendingModelData = {};
     int lastModelLen = 0;
     int pendingModelLen = 0;
     bool hasPending = false;

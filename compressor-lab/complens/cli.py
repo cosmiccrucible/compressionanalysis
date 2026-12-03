@@ -130,7 +130,7 @@ def cmd_analyze_dynamics(args: argparse.Namespace) -> int:
         _print_markers(result["markers"])
     fp = result["fingerprints"]
     print(f"cells {len(result['cells'])}; incomplete recovery: "
-          f"{len(fp['incomplete_recovery'])}; memory flags: {len(fp['memory_flags'])}")
+          f"{len(fp['incomplete_recovery'])}; cells not starting from rest: {len(fp['memory_flags'])}")
     return 0
 
 
@@ -401,8 +401,10 @@ def cmd_fit_release(args: argparse.Namespace) -> int:
 
 
 def cmd_fit_opto(args: argparse.Namespace) -> int:
-    from .opto_fit import run_fit_opto, run_fit_opto_v2, write_rest_analysis
+    from .opto_fit import resolve_engine, run_fit_opto, run_fit_opto_v2, write_rest_analysis
     sdir = Path(args.session)
+    engine = resolve_engine(args.engine)
+    print(f"engine: {engine}" + (f" (device {args.device})" if engine == "torch" else ""))
     for sub_dir in ("01_main", "02_dynamics"):
         if not (sdir / sub_dir).is_dir():
             print(f"error: {sdir}: expected a session folder with 01_main and 02_dynamics",
@@ -419,7 +421,8 @@ def cmd_fit_opto(args: argparse.Namespace) -> int:
                               cross_session=args.cross_session[0] if args.cross_session else None,
                               scratch=args.scratch, quick=args.quick, seed=args.seed,
                               workers=args.workers, v1_json=args.v1_json, variants=args.variants,
-                              t90_mu=args.t90_weight, model_name=args.model_name)
+                              t90_mu=args.t90_weight, model_name=args.model_name, engine=engine,
+                              device=args.device, budget_s=args.budget_s)
         print(f"recommended: {rep['recommended']}")
         for n, r in rep["variants"].items():
             v = r.get("audio", {}).get("s2", {}).get("validation", {})
@@ -429,12 +432,35 @@ def cmd_fit_opto(args: argparse.Namespace) -> int:
         return 0
     rep = run_fit_opto(sdir, out_dir=args.out, cross_sessions=args.cross_session,
                        scratch=args.scratch, validate=not args.no_validate, quick=args.quick,
-                       seed=args.seed, workers=args.workers, model_name=args.model_name)
+                       seed=args.seed, workers=args.workers, model_name=args.model_name, engine=engine,
+                       device=args.device, budget_s=args.budget_s)
     print(f"recommended: {rep['recommended']}")
     for obj, vs in rep["primary"]["objectives"].items():
         for n, v in vs.items():
             print(f"  [{obj}] {n}: params {v['n_params']}, train {v['train_rmse_db']:.3f} dB, "
                   f"held-out {v['holdout_rmse_db']:.3f} dB, BIC {v['bic']:.0f}")
+    return 0
+
+
+def cmd_fit_opto_project(args: argparse.Namespace) -> int:
+    from .opto_torch import fit_project_behaviour
+    try:
+        rep = fit_project_behaviour(args.project, args.take, form=args.form, variants=args.variants,
+                                    device=args.device, budget_s=args.budget_s, objective=args.objective,
+                                    seed=args.seed, plain=not args.no_plain, scratch=args.scratch,
+                                    out_dir=args.out, model_name=args.model_name, log=print)
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"recommended: {rep['recommended']} (device {rep['device']}, {rep['seconds_total']:.0f} s)")
+    print("burst ms | level dBFS | t90 meas | t90 pred | end GR meas | end GR pred")
+    for r in rep["t90_vs_burst"]:
+        if r["group"] != "matrix":
+            continue
+        print(f"{r['burst_ms']:>8} | {r['level_db']:>10g} | {r['t90_meas_ms']} | {r['t90_pred_ms']} | "
+              f"{r['end_gr_meas_db']} | {r['end_gr_pred_db']}")
+    if args.out:
+        print(f"written to {args.out}")
     return 0
 
 
@@ -516,6 +542,39 @@ def cmd_batch(args: argparse.Namespace) -> int:
     from .batch import run_batch
     run_batch(args.root, args.out, validate=args.validate)
     return 0
+
+
+def cmd_make_loop_test(args: argparse.Namespace) -> int:
+    from .loop_test import write_loop_signal
+    wav, man = write_loop_signal(args.out, sample_rate=args.sr, level_db=args.level_db)
+    print(f"wrote {wav}")
+    print(f"wrote {man}")
+    return 0
+
+
+def cmd_analyze_loop(args: argparse.Namespace) -> int:
+    from .loop_test import analyze_loop
+    try:
+        played, sr = read_wav(args.played)
+        rec, sr2 = read_wav(args.recorded)
+        if sr != sr2:
+            print(f"error: sample rate mismatch: played {sr} Hz, recorded {sr2} Hz",
+                  file=sys.stderr)
+            return 2
+        mp = Path(args.manifest) if args.manifest else Path(args.played).with_name("loop.json")
+        manifest = json.loads(mp.read_text(encoding="utf-8"))
+        res = analyze_loop(played, rec, manifest, sr, channel=args.channel)
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    outp = Path(args.out)
+    outp.parent.mkdir(parents=True, exist_ok=True)
+    outp.write_text(json.dumps(res, indent=2), encoding="utf-8")
+    print(f"loop test {res['verdict']}: latency {res['latency_samples']} samples, "
+          f"gain {res['loop_gain_db']} dB, noise {res['noise_floor_db']} dBFS, "
+          f"headroom {res['headroom_db']} dB, drift {res['drift_ppm']} ppm"
+          + ("; " + "; ".join(res["reasons"]) if res["reasons"] else ""))
+    return 2 if res["verdict"] == "fail" else 0
 
 
 def cmd_selftest(args: argparse.Namespace) -> int:
@@ -716,7 +775,36 @@ def build_parser() -> argparse.ArgumentParser:
     fo.add_argument("--t90-weight", type=float, default=1.0,
                     help="--joint-main: weight of the t90 log-ratio term (dB^2 per ln^2) in the joint "
                          "objective (default 1)")
+    fo.add_argument("--engine", default="auto", choices=("numpy", "torch", "auto"),
+                    help="fitting engine: numpy (CPU, Nelder-Mead, slow) or torch (batched CMA-ES + "
+                         "gradient polish, GPU when available); auto = torch when CUDA is available "
+                         "(default)")
+    fo.add_argument("--device", default="auto",
+                    help="--engine torch: torch device (auto = cuda if available, else cpu)")
+    fo.add_argument("--budget-s", type=float, default=None,
+                    help="--engine torch: wall seconds per variant fit (default 150, 30 with --quick)")
     fo.set_defaults(func=cmd_fit_opto)
+
+    fp = sub.add_parser("fit-opto-project",
+                        help="fit the opto release (sum form) or the SSL-style max form to a wizard "
+                             "project's dynamics take on the GPU (torch)")
+    fp.add_argument("project", help="wizard project folder (project.json, plan.json, takes/)")
+    fp.add_argument("take", help="dynamics take id or folder (dyn_opto, dyn_auto, dyn_r*, 03_dyn_opto)")
+    fp.add_argument("--form", default="sum", choices=("sum", "max"),
+                    help="opto_combine form: sum (opto) or max (SSL-style auto); default sum")
+    fp.add_argument("--variants", action="append", default=None, metavar="NAME",
+                    help='variant name, e.g. "opto K=3 +dose" or "opto K=2 max +dose" (repeatable; '
+                         "default: K=3 +dose and K=2 +dose, or the two max variants)")
+    fp.add_argument("--device", default="auto", help="torch device (auto = cuda if available, else cpu)")
+    fp.add_argument("--budget-s", type=float, default=None, help="wall seconds per variant fit (default 60)")
+    fp.add_argument("--objective", default="logtime_t90", choices=("rmse", "logtime_t90"))
+    fp.add_argument("--seed", type=int, default=20261128)
+    fp.add_argument("--no-plain", action="store_true", help="skip the single / combined comparison fits")
+    fp.add_argument("--out", default=None, help="folder for opto_fit_project.json/.md and the model json "
+                                                "(nothing is written into the project)")
+    fp.add_argument("--scratch", default=None, help="folder for the cached 1 ms trace")
+    fp.add_argument("--model-name", default=None, help="name for model_<name>_opto.json")
+    fp.set_defaults(func=cmd_fit_opto_project)
 
     r = sub.add_parser("render", help="render a fitted model over a WAV file")
     r.add_argument("model")
@@ -749,10 +837,29 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--validate", action="store_true")
     b.set_defaults(func=cmd_batch)
 
+    ml = sub.add_parser("make-loop-test",
+                        help="write the loop-test signal (loop.wav + loop.json)")
+    ml.add_argument("--out", required=True)
+    ml.add_argument("--sr", type=int, default=48000)
+    ml.add_argument("--level-db", type=float, default=-18.0)
+    ml.set_defaults(func=cmd_make_loop_test)
+
+    al = sub.add_parser("analyze-loop",
+                        help="analyse a recording of the loop-test signal")
+    al.add_argument("played")
+    al.add_argument("recorded")
+    al.add_argument("--manifest", default=None, help="default: loop.json next to PLAYED")
+    al.add_argument("--channel", type=int, default=0)
+    al.add_argument("--out", required=True, help="result JSON")
+    al.set_defaults(func=cmd_analyze_loop)
+
     st = sub.add_parser("selftest", help="run a synthetic end-to-end validation")
     st.add_argument("--out", default="selftest")
     st.add_argument("--quick", action="store_true")
     st.set_defaults(func=cmd_selftest)
+
+    from . import wizard_engine
+    wizard_engine.register(sub)
     return p
 
 

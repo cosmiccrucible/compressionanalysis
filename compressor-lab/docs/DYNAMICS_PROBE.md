@@ -374,3 +374,32 @@ to 0.68 dB (dual 0.82) while keeping the t90 growth with burst length (mean abs 
 full-probe GR RMSE stays above the dual model (1.33 vs 1.18 dB; the sidechain tones carry it, see the
 report) and the train build-up is still not reproduced (0.09 vs 1.04 dB). Session 1 with the same release
 parameters beats the dual model on corr / GR RMSE / attack / release.
+
+### GPU fitting and the wizard (`--engine torch`, `fit-opto-project`, `finalize`)
+
+`fit-opto --engine torch` (the default when CUDA is available; `--device`, `--budget-s`) runs the same
+fits on a batched CMA-ES plus gradient polish (`complens/opto_torch.py`), minutes instead of an hour.
+`complens fit-opto-project --project P --take dyn_opto [--form sum|max]` fits one analysed dynamics take of a
+wizard project against its plain single / combined comparison fits and prints t90 against burst length,
+predicted vs measured. `complens finalize --project P` does this for every analysed dynamics take, one
+after the other (`--fit-budget S` seconds per variant, default 60 or `COMPLENS_FIT_BUDGET`, `--no-fit` to
+skip, `--device auto|cuda|cpu`): dyn_opto in the sum form (K=2 +dose, K=3 +dose, and K=3 +dose +lvl +hist
+jointly with the reference take's main-probe trace), dyn_auto in the max form (K=2 max, K=2 max +dose),
+dyn_r<x> (K=2 +dose, a programme-dependent fixed release). A memory model is used only when it passes the
+gate against the best plain fit of the same trace (objective at least 15 % better, lower mean |ln t90|
+error, held-out RMSE at most 10 % worse); bound flags are listed and never block. Results go to
+`deliverables/fits/<take>/` (`opto_fit_project.md` / `.json` and the model), the superset model carries the
+fixed / auto / opto blocks (`measured` false for the inferred ones) and `summary.json` has
+`release_behaviours`. Traces are cached in `<project>/cache/` (take id + recording size/mtime + probe
+manifest hash). Progress is printed as `PROGRESS <stage> <0-1> <text>` lines.
+
+Details and choices: the gate candidate is the BIC-recommended variant (lowest BIC, fewest parameters within 10 BIC),
+not the lowest objective; the joint variant is gated on its dynamics-only objective (same trace and objective as
+the plain fits; its joint value is reported separately). The joint fit gets 2.5x `--fit-budget` (150 s at the
+default). When the reference behaviour is not fixed, the fixed block comes from a recorded fixed-release take
+(`rel_*`) if there is one, else it is inferred from the plain fit of a dynamics take. Inferred auto / opto blocks
+are templates (SSL mono max form, LA-2A K=3 +dose without the level / history terms) scaled so the fastest release
+branch equals the fixed release; slower branches are capped at the fitter bounds (recorded in `fit`). Every fit
+result is cached in `<project>/cache/fits/` (trace cache key, form, variant, objective, budget, seed, fitter
+version); a repeated finalize reuses it and logs "cached", `--refit` ignores the cache, a re-recorded take
+invalidates it through the trace key.

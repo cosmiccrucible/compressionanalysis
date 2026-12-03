@@ -813,7 +813,7 @@ def write_report(result: dict[str, Any]) -> str:
               "|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in d["rows"]:
             flags = ("INCOMPLETE " if r["incomplete_recovery"] else "") + \
-                    ("MEMORY" if r["memory_flag"] else "")
+                    ("NOT-AT-REST" if r["memory_flag"] else "")
             L.append(f"| {r['duration_s']:g} | {_f(r['end_gr_db'])} | "
                      f"{_f(r['attack_t50_ms'], 1)}/{_f(r['attack_t90_ms'], 1)} | {_f(r['t50_ms'], 1)} | "
                      f"{_f(r['t90_ms'], 1)} | {_f(r['t99_ms'], 1)} | {_f(r['gr_1s_after_db'])} | "
@@ -857,7 +857,7 @@ def write_report(result: dict[str, Any]) -> str:
     L += ["", "## Flags", "",
           f"- incomplete recovery (residual > {INCOMPLETE_DB} dB at tail end): "
           + (", ".join(fp["incomplete_recovery"]) or "none"),
-          f"- reference burst not starting from 0 +- {INCOMPLETE_DB} dB: "
+          f"- cells not starting from rest (reference burst not at 0 +- {INCOMPLETE_DB} dB): "
           + (", ".join(fp["memory_flags"]) or "none"),
           f"- main burst not starting from 0 +- {INCOMPLETE_DB} dB (reference burst + tail left GR): "
           + (", ".join(fp["pre_burst_flags"]) or "none"),

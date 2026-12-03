@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, field
+import dataclasses
+from dataclasses import MISSING, asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
@@ -155,6 +156,16 @@ class CompressorParams:
     # on top of its exponential (the combined law of the single mode); 0 = off, bit-identical.
     opto_lin_db_s: float = 0.0
     hold_ms: float = 0.0
+    # Switchable release (Revision 7). {name: block} with name in RELEASE_BEHAVIOUR_NAMES
+    # ("fixed", "auto", "opto"). A block holds the release fields of one behaviour
+    # (RELEASE_BLOCK_FIELDS: release_mode and its tau / lin / hold fields, the opto_* fields
+    # and an optional attack_ms override) plus metadata ``measured`` (bool), ``source``
+    # (take id or "inferred") and ``fit`` (metrics). ``release_default`` names the behaviour
+    # active at load. Empty dict = the single behaviour given by the top-level release
+    # fields, bit-identical to a model without this field. With blocks present the
+    # top-level release fields are ignored for rendering (see ``behaviour_params``).
+    release_behaviours: dict[str, dict[str, Any]] = field(default_factory=dict)
+    release_default: str = ""
     threshold_db: float = -20.0
     ratio: float = 4.0
     knee_db: float = 0.0
@@ -179,6 +190,10 @@ class CompressorParams:
     output_table_range: float = 1.0
     input_trim_db: float = 0.0
     latency_samples: int = 0
+
+    def __post_init__(self) -> None:
+        if self.release_behaviours or self.release_default:
+            validate_release_behaviours(self)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -387,12 +402,218 @@ def sine_detector_offset_db(p: CompressorParams, sample_rate: int, freq_hz: floa
 
 
 # ---------------------------------------------------------------------------
+# switchable release (release behaviours)
+# ---------------------------------------------------------------------------
+
+RELEASE_BEHAVIOUR_NAMES = ("fixed", "auto", "opto")
+RELEASE_MODES = ("single", "program", "dual", "auto", "opto")
+# Release-related fields that a behaviour block may hold. ``attack_ms`` is an optional
+# override (absent = the top-level attack_ms).
+RELEASE_BLOCK_FIELDS = (
+    "release_mode", "release_ms", "release_lin_db_s", "release_taus_ms", "release_fast_ms",
+    "release_slow_ms", "release_fast_fraction", "release_memory_ms", "release_auto_depth",
+    "release_auto_curve", "hold_ms", "opto_weights", "opto_charge_ms", "opto_release_ms",
+    "opto_dose_k", "opto_level_k", "opto_hist_k", "opto_hist_mid", "opto_creep",
+    "opto_combine", "opto_lin_db_s", "attack_ms",
+)
+RELEASE_BLOCK_META = ("measured", "source", "fit")
+_RELEASE_LIST_FIELDS = ("release_taus_ms", "opto_weights", "opto_charge_ms", "opto_release_ms")
+_RELEASE_STR_FIELDS = ("release_mode", "opto_combine")
+_RELEASE_BOOL_FIELDS = ("opto_hist_mid",)
+
+
+def _field_default(name: str) -> Any:
+    f = CompressorParams.__dataclass_fields__[name]
+    return f.default if f.default is not MISSING else f.default_factory()
+
+
+def _is_number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+def _resolve_block(p: CompressorParams, block: dict[str, Any]) -> CompressorParams:
+    """``p`` with its release fields replaced by ``block`` (absent fields = dataclass default,
+    attack_ms absent = p.attack_ms) and no behaviours."""
+    kw: dict[str, Any] = {f: _field_default(f) for f in RELEASE_BLOCK_FIELDS if f != "attack_ms"}
+    for k, v in block.items():
+        if k in RELEASE_BLOCK_FIELDS:
+            kw[k] = [list(x) if isinstance(x, (list, tuple)) else x for x in v] \
+                if k in _RELEASE_LIST_FIELDS else v
+    kw["release_behaviours"] = {}
+    kw["release_default"] = ""
+    return dataclasses.replace(p, **kw)
+
+
+def behaviour_order(p: CompressorParams) -> list[str]:
+    """Behaviour names in display order: measured ones first, then the inferred ones
+    (stable within each group; the order of ``release_behaviours``)."""
+    names = list(p.release_behaviours)
+    return ([n for n in names if p.release_behaviours[n].get("measured", True)]
+            + [n for n in names if not p.release_behaviours[n].get("measured", True)])
+
+
+def default_behaviour(p: CompressorParams) -> str:
+    """Name of the behaviour active at load ("" when the model has no behaviours)."""
+    if not p.release_behaviours:
+        return ""
+    return p.release_default or behaviour_order(p)[0]
+
+
+def validate_release_behaviours(p: CompressorParams) -> None:
+    """Raise ValueError on a bad release_behaviours / release_default."""
+    rb = p.release_behaviours
+    if not isinstance(rb, dict):
+        raise ValueError("release_behaviours must be a dict {name: block}")
+    if not rb:
+        if p.release_default:
+            raise ValueError("release_default is set but release_behaviours is empty")
+        return
+    if len(rb) > len(RELEASE_BEHAVIOUR_NAMES):
+        raise ValueError("release_behaviours holds at most 3 blocks")
+    for name, block in rb.items():
+        if name not in RELEASE_BEHAVIOUR_NAMES:
+            raise ValueError(f"unknown release behaviour {name!r} (choose "
+                             f"{', '.join(RELEASE_BEHAVIOUR_NAMES)})")
+        if not isinstance(block, dict):
+            raise ValueError(f"release behaviour {name!r}: block must be a dict")
+        for k, v in block.items():
+            if k in RELEASE_BLOCK_META:
+                if k == "measured" and not isinstance(v, bool):
+                    raise ValueError(f"release behaviour {name!r}: measured must be a bool")
+                if k == "source" and not isinstance(v, str):
+                    raise ValueError(f"release behaviour {name!r}: source must be a string")
+                if k == "fit" and v is not None and not isinstance(v, dict):
+                    raise ValueError(f"release behaviour {name!r}: fit must be a dict")
+                continue
+            if k not in RELEASE_BLOCK_FIELDS:
+                raise ValueError(f"release behaviour {name!r}: unknown field {k!r}")
+            if k in _RELEASE_STR_FIELDS:
+                if not isinstance(v, str):
+                    raise ValueError(f"release behaviour {name!r}: {k} must be a string")
+            elif k in _RELEASE_BOOL_FIELDS:
+                if not isinstance(v, bool):
+                    raise ValueError(f"release behaviour {name!r}: {k} must be a bool")
+            elif k in _RELEASE_LIST_FIELDS:
+                if not isinstance(v, (list, tuple)):
+                    raise ValueError(f"release behaviour {name!r}: {k} must be a list")
+                for x in v:
+                    items = list(x) if isinstance(x, (list, tuple)) else [x]
+                    if (k == "release_taus_ms") != isinstance(x, (list, tuple)) \
+                            or (k == "release_taus_ms" and len(items) != 2) \
+                            or not all(_is_number(i) for i in items):
+                        raise ValueError(f"release behaviour {name!r}: bad entry in {k}")
+            elif not _is_number(v):
+                raise ValueError(f"release behaviour {name!r}: {k} must be a finite number")
+        r = _resolve_block(p, block)
+        if r.release_mode not in RELEASE_MODES:
+            raise ValueError(f"release behaviour {name!r}: unknown release_mode {r.release_mode!r}")
+        if r.release_ms <= 0.0 or r.attack_ms <= 0.0:
+            raise ValueError(f"release behaviour {name!r}: attack_ms and release_ms must be > 0")
+        if r.release_lin_db_s < 0.0 or r.hold_ms < 0.0:
+            raise ValueError(f"release behaviour {name!r}: release_lin_db_s and hold_ms must be >= 0")
+        try:
+            opto_branch_count(r)
+        except ValueError as exc:
+            raise ValueError(f"release behaviour {name!r}: {exc}") from None
+    if p.release_default and p.release_default not in rb:
+        raise ValueError(f"release_default {p.release_default!r} is not one of the behaviours "
+                         f"({', '.join(rb)})")
+
+
+def behaviour_params(p: CompressorParams, name: Optional[str] = None) -> CompressorParams:
+    """The single-behaviour model that behaviour ``name`` (default: ``release_default``) renders
+    as: ``p`` with the block's release fields (absent fields = dataclass defaults, absent
+    attack_ms = the top-level one) and no behaviours. ``p`` itself when it has none."""
+    if not p.release_behaviours:
+        return p
+    name = name or default_behaviour(p)
+    if name not in p.release_behaviours:
+        raise ValueError(f"unknown release behaviour {name!r} (have {', '.join(p.release_behaviours)})")
+    return _resolve_block(p, p.release_behaviours[name])
+
+
+def release_form(p: CompressorParams) -> str:
+    """Release form a (single-behaviour) model renders with: single (also program and the
+    dual/auto modes whose fast/slow times are not both set, as in the processors), dual,
+    auto, opto_sum or opto_max."""
+    if p.release_mode == "opto":
+        return "opto_max" if p.opto_combine == "max" else "opto_sum"
+    if p.release_mode == "dual" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0:
+        return "dual"
+    if p.release_mode == "auto" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0:
+        return "auto"
+    return "single"
+
+
+def opto_structure(p: CompressorParams) -> tuple:
+    """Variant structure of an opto model: branch count and which refinements are on."""
+    return (len(p.opto_weights), p.opto_dose_k > 0.0, p.opto_hist_k > 0.0, bool(p.opto_hist_mid),
+            p.opto_creep > 0.0, p.opto_level_k > 0.0, p.opto_lin_db_s > 0.0)
+
+
+def opto_distribute(w: list[float], g: float, use_max: bool) -> list[float]:
+    """Branch states whose combination is ``g`` with the shape of the static split w_i * target.
+
+    sum form: y_i = g * w_i / sum(w);  max form: y_i = g * w_i / max(w). Both are the steady
+    state split for the target that gives GR g (and satisfy y_i <= w_i * target whenever
+    g <= target)."""
+    n = len(w)
+    ref = max(w) if use_max else sum(w)
+    if ref > 1e-12:
+        return [g * float(v) / ref for v in w]
+    return [g if use_max else g / n] * n
+
+
+def map_release_state(old: CompressorParams, new: CompressorParams, g: float,
+                      opto_y: list[float]) -> tuple[float, float, float, float, list[float]]:
+    """State of the ``new`` behaviour whose output GR is ``g`` (the GR of the ``old`` one).
+
+    Returns (gr_fast, gr_slow, memory, hold, opto_y). The mapping per target form:
+
+    * single (also program / lin): the state is gr = g; hold counter 0. The linear release
+      has no state of its own.
+    * dual: gr_fast = g * f, gr_slow = g * (1 - f), f = release_fast_fraction (so
+      gr_fast + gr_slow = g and the split is the steady-state one); hold 0.
+    * legacy auto: gr_fast = gr_slow = g, the memory follower = g (so the output is g for
+      every memory weight); hold 0.
+    * opto sum: if ``old`` is opto with the same variant structure (opto_structure: branch
+      count and which of dose / level / hist / hist_mid / creep / lin are on) the branch
+      states are carried (they hold the dose, history and creep state) and rescaled
+      uniformly so that the new combiner gives exactly g; otherwise (and for every non-opto
+      ``old``) the branches are set to g * w_i / sum(w).
+    * opto max: same carry rule; otherwise y_i = g * w_i / max(w) (the largest branch = g).
+
+    Non-opto -> non-opto switches leave the other forms' state untouched except for the above."""
+    form = release_form(new)
+    if form == "single":
+        return 0.0, 0.0, 0.0, 0.0, [0.0]
+    if form == "dual":
+        f = float(np.clip(new.release_fast_fraction, 0.0, 1.0))
+        return g * f, g * (1.0 - f), 0.0, 0.0, [0.0]
+    if form == "auto":
+        return g, g, g, 0.0, [0.0]
+    use_max = form == "opto_max"
+    w = [float(v) for v in new.opto_weights]
+    if release_form(old).startswith("opto") and opto_structure(old) == opto_structure(new) \
+            and len(opto_y) == len(w):
+        cur = max(opto_y) if use_max else sum(opto_y)
+        if cur > 1e-12:
+            k = g / cur
+            return 0.0, 0.0, 0.0, 0.0, [float(v) * k for v in opto_y]
+    return 0.0, 0.0, 0.0, 0.0, opto_distribute(w, g, use_max)
+
+
+# ---------------------------------------------------------------------------
 # compressor
 # ---------------------------------------------------------------------------
 
 class UniversalCompressor:
     def __init__(self, params: CompressorParams, sample_rate: int, channels: int = 2):
-        self.p = params
+        # ``model`` is the full model; ``p`` the single-behaviour view that renders (the
+        # model itself when it has no release_behaviours, so that case is unchanged).
+        self.model = params
+        self.behaviour = default_behaviour(params)
+        self.p = behaviour_params(params, self.behaviour)
         self.sr = sample_rate
         self.channels = channels
         self.filters: list[list[Biquad]] = []
@@ -454,8 +675,57 @@ class UniversalCompressor:
         self.auto_makeup = float(p.auto_makeup)
 
     def set_params(self, p: CompressorParams) -> None:
-        self.p = p
+        self.model = p
+        if p.release_behaviours:
+            if self.behaviour not in p.release_behaviours:
+                self.behaviour = default_behaviour(p)
+            self.p = behaviour_params(p, self.behaviour)
+        else:
+            self.behaviour = ""
+            self.p = p
         self._update_coeffs()
+
+    def release_behaviours(self) -> list[str]:
+        """Behaviour names in display order (measured first); [] for a single-behaviour model."""
+        return behaviour_order(self.model)
+
+    def set_release_behaviour(self, behaviour: "str | int") -> None:
+        """Switch the release behaviour (a name, or an index into ``release_behaviours()``).
+
+        The new behaviour's state is initialised from the current GR with
+        ``map_release_state`` so its output GR equals the current GR (no gain step at the
+        switch); from the next sample it follows its own law. Detector, sidechain filter and
+        feedback states are untouched. Switching to the active behaviour does nothing.
+
+        An integer index is clamped to 0 .. count-1, exactly like CompLensCore and the generated
+        headers (a model without behaviours ignores an integer, as they do). An unknown name or
+        any other type raises ValueError."""
+        names = behaviour_order(self.model)
+        if isinstance(behaviour, (int, np.integer)) and not isinstance(behaviour, bool):
+            if not names:
+                return
+            name = names[min(max(int(behaviour), 0), len(names) - 1)]
+        elif isinstance(behaviour, str):
+            if behaviour not in self.model.release_behaviours:
+                raise ValueError(f"unknown release behaviour {behaviour!r} (have {', '.join(names) or 'none'})")
+            name = behaviour
+        else:
+            raise ValueError(f"release behaviour must be a name or an index, got {behaviour!r}")
+        if name == self.behaviour:
+            return
+        old = self.p
+        new = behaviour_params(self.model, name)
+        self.p = new
+        self.behaviour = name
+        self._update_coeffs()
+        for c in range(self.channels):
+            gf, gs, mem, hold, y = map_release_state(old, new, float(self.gr[c]),
+                                                     list(self.opto_y[c]))
+            self.gr_fast[c] = gf
+            self.gr_slow[c] = gs
+            self.release_memory[c] = mem
+            self.hold[c] = hold
+            self.opto_y[c] = y
 
     def _release_tau_ms(self, gr_db: float) -> float:
         p = self.p

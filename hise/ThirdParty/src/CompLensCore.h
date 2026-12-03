@@ -1,9 +1,26 @@
 // CompLensCore.h - portable runtime compressor core for CompLens models.
 //
 // C++17, no JUCE, no allocation after construction, ASCII only.
-// Loads a CompLens model from a flat float array (format version 2, or the older
-// version 1 which has no extension block; written by complens/node_format.py) and reproduces complens/model.py
+// Loads a CompLens model from a flat float array (format version 3, or the older
+// versions 2 / 1; written by complens/node_format.py) and reproduces complens/model.py
 // UniversalCompressor.process() / _process_fast().
+//
+// Release: single / program / dual / legacy auto, and the opto forms (K parallel branches
+// combined by sum or max, with the dose, level-attack, hist, histmid, creep and lin
+// variants). A version 3 model holds up to 3 release behaviours (fixed / auto / opto
+// blocks); setReleaseBehaviour(index) switches between them at run time. At a switch the
+// new behaviour's state is initialised from the current GR so its output GR equals the
+// current GR (no gain step), then it follows its own law. State mapping per target form
+// (mirrors complens/model.py map_release_state):
+//   single / program / lin : gr = g, hold = 0 (the linear release has no state of its own)
+//   dual                   : fast = g * f, slow = g * (1 - f), f = fast fraction, hold = 0
+//   legacy auto            : fast = slow = memory follower = g, hold = 0
+//   opto sum / max         : if the old behaviour is opto with the same variant structure
+//                            (branch count and which of dose / level / hist / histmid /
+//                            creep / lin are on) the branch states (they carry the dose,
+//                            history and creep state) are kept and scaled uniformly so the
+//                            new combiner gives g; otherwise sum: y_i = g * w_i / sum(w),
+//                            max: y_i = g * w_i / max(w)
 //
 // Namespace complens::runtime so it can coexist with the generated
 // complens::UniversalCompressor header.
@@ -37,7 +54,8 @@ namespace runtime
 namespace format
 {
 constexpr float kMagic = 7031.0f;
-constexpr int kVersion = 2;
+constexpr int kVersion = 3;
+constexpr int kVersion2 = 2;
 constexpr int kVersion1 = 1;
 constexpr int kHeader = 3;
 
@@ -92,13 +110,52 @@ constexpr int kLengthV1 = kTableOffset + 2 + kTableValues; // 335, end of versio
 constexpr int kExtOffset = kLengthV1;
 constexpr int kExtCount = 1;
 constexpr int kLength = kExtOffset + 1 + kExtCount;         // 337, version 2
+
+// Version 3: behaviour section [count, default index, 3 x block] after the version 2 array.
+// The block layout mirrors BLOCK_FIELDS in complens/node_format.py.
+constexpr int kMaxBehaviours = 3;
+constexpr int kMaxOptoBranches = 4;
+enum BlockField
+{
+    kBName = 0,      // 0 fixed, 1 auto, 2 opto
+    kBMeasured,
+    kBAttackMs,      // resolved attack of the behaviour (the encoder never writes 0; 0 = top-level attack)
+    kBReleaseMode,   // 0 single, 1 program, 2 dual, 3 auto, 4 opto
+    kBReleaseMs,
+    kBReleaseLinDbS,
+    kBReleaseFastMs,
+    kBReleaseSlowMs,
+    kBReleaseFastFraction,
+    kBReleaseMemoryMs,
+    kBReleaseAutoDepth,
+    kBReleaseAutoCurve,
+    kBHoldMs,
+    kBTauCount,
+    kBTaus,                                   // kTauPoints x (grDb, tauMs)
+    kBOptoK = kBTaus + 2 * kTauPoints,
+    kBOptoWeights,                            // kMaxOptoBranches values
+    kBOptoCharge = kBOptoWeights + kMaxOptoBranches,
+    kBOptoRelease = kBOptoCharge + kMaxOptoBranches,
+    kBOptoDoseK = kBOptoRelease + kMaxOptoBranches,
+    kBOptoLevelK,
+    kBOptoHistK,
+    kBOptoHistMid,
+    kBOptoCreep,
+    kBOptoCombine,   // 0 sum, 1 max
+    kBOptoLinDbS,
+    kBlockSize
+};
+constexpr int kBehaviourOffset = kLength;
+constexpr int kLengthV3 = kBehaviourOffset + 2 + kMaxBehaviours * kBlockSize; // 537, version 3
 } // namespace format
 
 // Enum values stored in the model array.
 enum Topology { kFeedforward = 0, kFeedback = 1 };
 enum Detector { kPeak = 0, kRms = 1 };
 enum StereoLink { kLinkMax = 0, kLinkMean = 1, kLinkSum = 2, kLinkIndependent = 3 };
-enum ReleaseMode { kReleaseSingle = 0, kReleaseProgram = 1, kReleaseDual = 2, kReleaseAuto = 3 };
+enum ReleaseMode { kReleaseSingle = 0, kReleaseProgram = 1, kReleaseDual = 2, kReleaseAuto = 3,
+                   kReleaseOpto = 4 };
+enum BehaviourName { kBehaviourFixed = 0, kBehaviourAuto = 1, kBehaviourOpto = 2 };
 enum OutputStage { kStageNone = 0, kStageTanh = 1, kStageClip = 2, kStageTable = 3 };
 enum SidechainSource { kScInput = 0, kScOutput = 1, kScExternal = 2 };
 enum FilterKind { kHighpass = 0, kLowpass = 1, kPeaking = 2, kLowShelf = 3, kHighShelf = 4 };
@@ -110,6 +167,38 @@ struct FilterSpec
     double freqHz = 20.0;
     double q = 0.707;
     double gainDb = 0.0;
+};
+
+// The release-related fields of one behaviour (a version 3 block, or the top-level fields
+// of a version 1 / 2 model).
+struct ReleaseSpec
+{
+    int mode = kReleaseSingle;
+    double attackMs = 10.0;
+    double releaseMs = 100.0;
+    double linDbS = 0.0;
+    double fastMs = 0.0;
+    double slowMs = 0.0;
+    double fastFraction = 0.5;
+    double memoryMs = 0.0;
+    double autoDepth = 0.0;
+    double autoCurve = 1.0;
+    double holdMs = 0.0;
+    int tauCount = 0;
+    double tauX[format::kTauPoints] = {};
+    double tauY[format::kTauPoints] = {};
+    // opto
+    int optoK = 0;
+    double optoW[format::kMaxOptoBranches] = {};
+    double optoCharge[format::kMaxOptoBranches] = {};
+    double optoRelease[format::kMaxOptoBranches] = {};
+    double optoDoseK = 0.0;
+    double optoLevelK = 0.0;
+    double optoHistK = 0.0;
+    bool optoHistMid = false;
+    double optoCreep = 0.0;
+    bool optoMax = false;
+    double optoLinDbS = 0.0;
 };
 
 // Decoded model (fixed size, no heap).
@@ -162,13 +251,84 @@ struct Model
     int tableCount = 0;
     double tableRange = 1.0;
     double table[format::kTableValues] = {};
+
+    // Release behaviours (version 3). behaviourCount 0 = the top-level release fields above
+    // are the only behaviour. The blocks are in display order (measured first).
+    int behaviourCount = 0;
+    int behaviourDefault = 0;
+    int behaviourName[format::kMaxBehaviours] = {};
+    bool behaviourMeasured[format::kMaxBehaviours] = {};
+    ReleaseSpec behaviours[format::kMaxBehaviours];
 };
 
-// Validate and decode a version 1 (335) or version 2 (337) array. Returns false
-// (out untouched) on a wrong magic, unknown version, a declared length that does
+// Decodes one version 3 behaviour block (see format::BlockField). False on bad flags,
+// enums, counts or negative values (the same rules as complens/node_format.py decode).
+inline bool decodeBlock(const float* b, int& nameId, bool& measured, ReleaseSpec& r, double topAttackMs)
+{
+    using namespace format;
+    auto isInt = [](float v, int lo, int hi) {
+        return v >= static_cast<float>(lo) && v <= static_cast<float>(hi) && v == std::floor(v);
+    };
+    if (!isInt(b[kBName], 0, 2) || !isInt(b[kBMeasured], 0, 1) || !isInt(b[kBOptoHistMid], 0, 1)
+        || !isInt(b[kBOptoCombine], 0, 1) || !isInt(b[kBReleaseMode], 0, 4)
+        || !isInt(b[kBTauCount], 0, kTauPoints) || !isInt(b[kBOptoK], 0, kMaxOptoBranches))
+        return false;
+    const int fields[] = { kBAttackMs, kBReleaseLinDbS, kBReleaseMs, kBHoldMs, kBOptoDoseK,
+                           kBOptoLevelK, kBOptoHistK, kBOptoCreep, kBOptoLinDbS };
+    for (int f : fields)
+        if (!(b[f] >= 0.0f))
+            return false;
+    ReleaseSpec s;
+    s.mode = static_cast<int>(b[kBReleaseMode]);
+    s.optoK = static_cast<int>(b[kBOptoK]);
+    if (s.mode == kReleaseOpto)
+    {
+        if (s.optoK < 1)
+            return false;
+        if (s.optoK < 2 && (b[kBOptoDoseK] > 0.0f || b[kBOptoHistK] > 0.0f || b[kBOptoHistMid] > 0.0f
+                            || b[kBOptoLinDbS] > 0.0f))
+            return false;
+    }
+    s.attackMs = b[kBAttackMs] > 0.0f ? static_cast<double>(b[kBAttackMs]) : topAttackMs;
+    s.releaseMs = b[kBReleaseMs];
+    s.linDbS = b[kBReleaseLinDbS];
+    s.fastMs = b[kBReleaseFastMs];
+    s.slowMs = b[kBReleaseSlowMs];
+    s.fastFraction = b[kBReleaseFastFraction];
+    s.memoryMs = b[kBReleaseMemoryMs];
+    s.autoDepth = b[kBReleaseAutoDepth];
+    s.autoCurve = b[kBReleaseAutoCurve];
+    s.holdMs = b[kBHoldMs];
+    s.tauCount = static_cast<int>(b[kBTauCount]);
+    for (int i = 0; i < s.tauCount; ++i)
+    {
+        s.tauX[i] = b[kBTaus + 2 * i];
+        s.tauY[i] = b[kBTaus + 2 * i + 1];
+    }
+    for (int i = 0; i < s.optoK; ++i)
+    {
+        s.optoW[i] = b[kBOptoWeights + i];
+        s.optoCharge[i] = b[kBOptoCharge + i];
+        s.optoRelease[i] = b[kBOptoRelease + i];
+    }
+    s.optoDoseK = b[kBOptoDoseK];
+    s.optoLevelK = b[kBOptoLevelK];
+    s.optoHistK = b[kBOptoHistK];
+    s.optoHistMid = b[kBOptoHistMid] > 0.5f;
+    s.optoCreep = b[kBOptoCreep];
+    s.optoMax = b[kBOptoCombine] > 0.5f;
+    s.optoLinDbS = b[kBOptoLinDbS];
+    nameId = static_cast<int>(b[kBName]);
+    measured = b[kBMeasured] > 0.5f;
+    r = s;
+    return true;
+}
+
+// Validate and decode a version 1 (335), version 2 (337) or version 3 (537) array. Returns
+// false (out untouched) on a wrong magic, unknown version, a declared length that does
 // not belong to the version, a short array, bad counts/enums, a bad extension
-// block (extCount < 1, negative or non-finite release_lin_db_s) or a non-finite
-// value. Trailing floats beyond the declared length are ignored.
+// block (extCount < 1, negative or non-finite release_lin_db_s), a bad behaviour section
+// or a non-finite value. Trailing floats beyond the declared length are ignored.
 inline bool decodeModel(const float* d, int n, Model& out)
 {
     using namespace format;
@@ -178,6 +338,8 @@ inline bool decodeModel(const float* d, int n, Model& out)
         return false;
     int length;
     if (d[1] == static_cast<float>(kVersion))
+        length = kLengthV3;
+    else if (d[1] == static_cast<float>(kVersion2))
         length = kLength;
     else if (d[1] == static_cast<float>(kVersion1))
         length = kLengthV1;
@@ -195,7 +357,7 @@ inline bool decodeModel(const float* d, int n, Model& out)
     };
     const float* s = d + kHeader;
     if (!isInt(s[kTopology], 0, 1) || !isInt(s[kDetector], 0, 1)
-        || !isInt(s[kReleaseMode], 0, 3) || !isInt(s[kKneeShape], 0, 2)
+        || !isInt(s[kReleaseMode], 0, length == kLengthV3 ? 4 : 3) || !isInt(s[kKneeShape], 0, 2)
         || !isInt(s[kSidechainSource], 0, 2) || !isInt(s[kStereoLink], 0, 3)
         || !isInt(s[kOutputStage], 0, 3))
         return false;
@@ -208,7 +370,7 @@ inline bool decodeModel(const float* d, int n, Model& out)
             return false;
 
     double linDbS = 0.0;
-    if (length == kLength)
+    if (length >= kLength)
     {
         if (!(d[kExtOffset] >= 1.0f) || d[kExtOffset] != std::floor(d[kExtOffset]))
             return false;
@@ -276,6 +438,34 @@ inline bool decodeModel(const float* d, int n, Model& out)
     for (int i = 0; i < m.tableCount; ++i)
         m.table[i] = d[kTableOffset + 2 + i];
 
+    if (length == kLengthV3)
+    {
+        const float cnt = d[kBehaviourOffset];
+        const float def = d[kBehaviourOffset + 1];
+        if (!isInt(cnt, 0, kMaxBehaviours))
+            return false;
+        const int count = static_cast<int>(cnt);
+        if (!isInt(def, 0, count > 0 ? count - 1 : 0))
+            return false;
+        if (count == 0 && m.releaseMode == kReleaseOpto)
+            return false;
+        bool seen[3] = { false, false, false };
+        for (int b = 0; b < count; ++b)
+        {
+            int nameId = 0;
+            bool measured = false;
+            if (!decodeBlock(d + kBehaviourOffset + 2 + b * kBlockSize, nameId, measured,
+                             m.behaviours[b], m.attackMs)
+                || seen[nameId])
+                return false;
+            seen[nameId] = true;
+            m.behaviourName[b] = nameId;
+            m.behaviourMeasured[b] = measured;
+        }
+        m.behaviourCount = count;
+        m.behaviourDefault = static_cast<int>(def);
+    }
+
     out = m;
     return true;
 }
@@ -299,6 +489,8 @@ public:
             return false;
         model_ = m;
         modelLoaded_ = true;
+        behaviour_ = m.behaviourCount > 0 ? m.behaviourDefault : 0;
+        selectSpec();
         inputGainDb_ = m.inputGainDb;
         thresholdDb_ = m.thresholdDb;
         ratio_ = std::max(1.0, m.ratio);
@@ -320,6 +512,43 @@ public:
 
     bool hasModel() const { return modelLoaded_; }
     const Model& getModel() const { return model_; }
+
+    // ---- release behaviours (version 3 models) ----------------------------
+
+    // Number of release behaviours of the model (0 = one fixed behaviour, no switch).
+    int getReleaseBehaviourCount() const { return model_.behaviourCount; }
+    // Index of the active behaviour (0 when the model has none).
+    int getReleaseBehaviour() const { return behaviour_; }
+    // BehaviourName (fixed / auto / opto) and measured flag of behaviour i, in display order.
+    int getReleaseBehaviourName(int i) const
+    {
+        return (i >= 0 && i < model_.behaviourCount) ? model_.behaviourName[i] : -1;
+    }
+    bool isReleaseBehaviourMeasured(int i) const
+    {
+        return i >= 0 && i < model_.behaviourCount && model_.behaviourMeasured[i];
+    }
+
+    // Switches the release behaviour by index (clamped; ignored for a model without
+    // behaviours). The new behaviour's state is initialised from the current GR so its
+    // output GR equals the current GR (no gain step); see the state mapping at the top of
+    // this file. Detector, sidechain filter and feedback states are untouched. Like the
+    // other setters this must not run concurrently with process().
+    void setReleaseBehaviour(int index)
+    {
+        const int count = model_.behaviourCount;
+        if (!modelLoaded_ || count <= 0)
+            return;
+        index = std::min(std::max(index, 0), count - 1);
+        if (index == behaviour_)
+            return;
+        const ReleaseSpec old = rs_;
+        behaviour_ = index;
+        selectSpec();
+        updateTimeCoefficients();
+        for (auto& c : ch_)
+            mapReleaseState(c, old, rs_);
+    }
 
     // ---- lifecycle -------------------------------------------------------
 
@@ -393,7 +622,7 @@ public:
         const bool feedback = m.topology == kFeedback || sidechainSource_ == kScOutput;
         const bool independent = stereoLink_ == kLinkIndependent;
         const bool rms = m.detector == kRms;
-        const bool useProgram = m.releaseMode == kReleaseProgram && m.tauCount > 0;
+        const bool useProgram = useProgram_;
         const int nsc = external ? numSidechainChannels : 0;
         const int nfilt = activeFilters_;
 
@@ -492,7 +721,11 @@ public:
             {
                 ChannelState& cs = ch_[c];
                 const double t = tgt[c];
-                if (autoMode_)
+                if (optoMode_)
+                {
+                    cs.gr = optoStep(cs.oy, t);
+                }
+                else if (autoMode_)
                 {
                     if (t > cs.gr)
                     {
@@ -587,6 +820,7 @@ private:
     static constexpr double kPi = 3.14159265358979323846;
     static constexpr double kDbToNeper = 0.11512925464970228; // ln(10) / 20
     static constexpr double kEps = 1.0e-12;
+    static constexpr double kOptoDoseRefDb = 10.0;   // OPTO_DOSE_REF_DB in complens/model.py
 
     static double dbToGain(double db) { return std::exp(db * kDbToNeper); }
     static double levelToDb(double level)
@@ -616,11 +850,14 @@ private:
         Biquad filter[format::kFilterSlots];
         double rms = 0.0, peak = 0.0, gr = 0.0, grFast = 0.0, grSlow = 0.0;
         double memory = 0.0, hold = 0.0, fb = 0.0;
+        double oy[format::kMaxOptoBranches] = {};   // opto branch states
         void reset()
         {
             for (auto& f : filter)
                 f.reset();
             rms = peak = gr = grFast = grSlow = memory = hold = fb = 0.0;
+            for (auto& y : oy)
+                y = 0.0;
         }
     };
 
@@ -633,29 +870,72 @@ private:
 
     void updateGain() { inputGain_ = dbToGain(inputGainDb_); }
 
+    // The active release behaviour: a block of a version 3 model, else the top-level fields.
+    // For a version 3 model the top-level release fields (release_ms, attack_ms) are those of
+    // the default behaviour and serve as the reference of the Release / Attack knobs.
+    void selectSpec()
+    {
+        const Model& m = model_;
+        if (m.behaviourCount > 0)
+        {
+            rs_ = m.behaviours[std::min(std::max(behaviour_, 0), m.behaviourCount - 1)];
+        }
+        else
+        {
+            ReleaseSpec s;
+            s.mode = std::min(m.releaseMode, static_cast<int>(kReleaseAuto));
+            s.attackMs = m.attackMs;
+            s.releaseMs = m.releaseMs;
+            s.linDbS = m.releaseLinDbS;
+            s.fastMs = m.releaseFastMs;
+            s.slowMs = m.releaseSlowMs;
+            s.fastFraction = m.releaseFastFraction;
+            s.memoryMs = m.releaseMemoryMs;
+            s.autoDepth = m.releaseAutoDepth;
+            s.autoCurve = m.releaseAutoCurve;
+            s.holdMs = m.holdMs;
+            s.tauCount = m.tauCount;
+            for (int i = 0; i < m.tauCount; ++i)
+            {
+                s.tauX[i] = m.tauX[i];
+                s.tauY[i] = m.tauY[i];
+            }
+            rs_ = s;
+        }
+    }
+
     void updateTimeCoefficients()
     {
         const Model& m = model_;
+        const ReleaseSpec& r = rs_;
         inputGain_ = dbToGain(inputGainDb_);
         relScale_ = m.releaseMs > 1.0e-9 ? releaseMs_ / m.releaseMs : 1.0;
-        attackCoeff_ = coeffFor(attackMs_);
-        releaseCoeff_ = coeffFor(releaseMs_);
+        // A behaviour with its own attack scales the Attack knob by r.attackMs / model attack
+        // (exactly 1 without an override).
+        attackScale_ = m.attackMs > 1.0e-12 ? r.attackMs / m.attackMs : 1.0;
+        attackCoeff_ = coeffFor(attackMs_ * attackScale_);
+        // A behaviour of a version 3 model uses its own release time stretched by the Release knob.
+        releaseCoeff_ = coeffFor(m.behaviourCount > 0 ? r.releaseMs * relScale_ : releaseMs_);
         // Linear release rate per sample (dB). The Release knob stretches the
         // whole release in time: tau scales by relScale_, the rate by 1/relScale_.
-        relLinStep_ = (m.releaseLinDbS > 0.0 && relScale_ > 0.0)
-                          ? m.releaseLinDbS / (sampleRate_ * relScale_) : 0.0;
-        relFastCoeff_ = coeffFor(m.releaseFastMs * relScale_);
-        relSlowCoeff_ = coeffFor(m.releaseSlowMs * relScale_);
-        relMemCoeff_ = coeffFor(m.releaseMemoryMs);
-        fastFraction_ = std::min(std::max(m.releaseFastFraction, 0.0), 1.0);
-        autoDepth_ = std::min(std::max(m.releaseAutoDepth, 0.0), 1.0);
-        autoCurve_ = std::max(0.05, m.releaseAutoCurve);
+        relLinStep_ = (r.linDbS > 0.0 && relScale_ > 0.0)
+                          ? r.linDbS / (sampleRate_ * relScale_) : 0.0;
+        relFastCoeff_ = coeffFor(r.fastMs * relScale_);
+        relSlowCoeff_ = coeffFor(r.slowMs * relScale_);
+        relMemCoeff_ = coeffFor(r.memoryMs);
+        fastFraction_ = std::min(std::max(r.fastFraction, 0.0), 1.0);
+        autoDepth_ = std::min(std::max(r.autoDepth, 0.0), 1.0);
+        autoCurve_ = std::max(0.05, r.autoCurve);
         rmsAlpha_ = coeffFor(m.rmsWindowMs);
         peakRelease_ = coeffFor(m.detectorReleaseMs);
-        holdSamples_ = std::max(0.0, m.holdMs * 0.001 * sampleRate_);
-        const bool both = m.releaseFastMs > 0.0 && m.releaseSlowMs > 0.0;
-        dualMode_ = m.releaseMode == kReleaseDual && both;
-        autoMode_ = m.releaseMode == kReleaseAuto && both;
+        holdSamples_ = std::max(0.0, r.holdMs * 0.001 * sampleRate_);
+        const bool both = r.fastMs > 0.0 && r.slowMs > 0.0;
+        dualMode_ = r.mode == kReleaseDual && both;
+        autoMode_ = r.mode == kReleaseAuto && both;
+        useProgram_ = r.mode == kReleaseProgram && r.tauCount > 0;
+        optoMode_ = r.mode == kReleaseOpto && r.optoK >= 1;
+        if (optoMode_)
+            updateOpto();
         const double d = std::max(m.outputDrive, 1.0e-3);
         tanhDrive_ = d;
         tanhNorm_ = std::max(std::tanh(d), kEps);
@@ -796,9 +1076,186 @@ private:
 
     double releaseTauMs(double grDb) const
     {
-        const Model& m = model_;
-        const int n = m.tauCount;
-        return interp(grDb, m.tauX, m.tauY, n, m.tauY[0], m.tauY[n - 1]) * relScale_;
+        const ReleaseSpec& r = rs_;
+        const int n = r.tauCount;
+        return interp(grDb, r.tauX, r.tauY, n, r.tauY[0], r.tauY[n - 1]) * relScale_;
+    }
+
+    // ---- opto release (complens/model.py opto_coeffs / opto_ext / opto_step) ----
+
+    // One-pole step fraction 1 - exp(-1 / max(ms * 0.001 * rate, 1)).
+    double stepFraction(double ms) const
+    {
+        return -std::expm1(-1.0 / std::max(ms * 0.001 * sampleRate_, 1.0));
+    }
+
+    // Per-step coefficients of the active opto behaviour. The Release knob stretches the
+    // release time constants (and divides the linear rate) by relScale_, the Attack knob the
+    // branch-0 charge time constant; both are exactly 1 at the model defaults.
+    void updateOpto()
+    {
+        const ReleaseSpec& r = rs_;
+        const int k = r.optoK;
+        const double atk = attackMs_ * attackScale_;
+        for (int i = 0; i < k; ++i)
+        {
+            oW_[i] = r.optoW[i];
+            oAc_[i] = stepFraction(i == 0 ? atk : r.optoCharge[i]);
+            oAr_[i] = stepFraction(r.optoRelease[i] * relScale_);
+        }
+        oK_ = k;
+        oTr0_ = std::max(r.optoRelease[0] * relScale_ * 0.001 * sampleRate_, 1.0);
+        oWref_ = std::max(r.optoW[k - 1] * kOptoDoseRefDb, 1.0e-6);
+        oDose_ = r.optoDoseK;
+        oMax_ = r.optoMax;
+        oLin_ = (r.optoLinDbS > 0.0 && relScale_ > 0.0) ? r.optoLinDbS / (sampleRate_ * relScale_) : 0.0;
+        oExt_ = r.optoLevelK > 0.0 || r.optoHistK > 0.0 || r.optoHistMid || r.optoCreep > 0.0;
+        oTa_ = std::max(atk * 0.001 * sampleRate_, 1.0);
+        oLevelK_ = r.optoLevelK;
+        oHistK_ = r.optoHistK;
+        oHistMid_ = r.optoHistMid;
+        oCreep_ = r.optoCreep;
+    }
+
+    // One sample of the opto recursion: updates y[0..K), returns GR in dB.
+    double optoStep(double* y, double tgt) const
+    {
+        const int n = oK_;
+        double ar0;
+        if (oDose_ > 0.0)
+            ar0 = -std::expm1(-1.0 / (oTr0_ * (1.0 + oDose_ * y[n - 1] / oWref_)));
+        else
+            ar0 = oAr_[0];
+        double total = 0.0;
+        if (!oExt_)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const double t = oW_[i] * tgt;
+                double yi = y[i];
+                if (t > yi)
+                    yi += (t - yi) * oAc_[i];
+                else
+                {
+                    yi += (t - yi) * (i == 0 ? ar0 : oAr_[i]);
+                    if (oLin_ > 0.0 && i == n - 1)
+                        yi = std::max(yi - oLin_, t);
+                }
+                y[i] = yi;
+                total = oMax_ ? std::max(total, yi) : total + yi;
+            }
+            return total;
+        }
+        const double hf = oHistK_ > 0.0 ? 1.0 + oHistK_ * (y[n - 1] / oWref_) : 1.0;
+        for (int i = 0; i < n; ++i)
+        {
+            double t = oW_[i] * tgt;
+            if (i == n - 1 && oCreep_ > 0.0)
+                t *= 1.0 + oCreep_;
+            double yi = y[i];
+            if (t > yi)
+            {
+                double a;
+                if (i == 0)
+                {
+                    double f = hf;
+                    if (oLevelK_ > 0.0)
+                        f *= 1.0 + oLevelK_ * (t - yi) / kOptoDoseRefDb;
+                    a = f == 1.0 ? oAc_[0] : -std::expm1(-f / oTa_);
+                }
+                else if (oHistMid_ && i < n - 1 && hf != 1.0)
+                    a = -std::expm1(std::log1p(-oAc_[i]) * hf);
+                else
+                    a = oAc_[i];
+                yi += (t - yi) * a;
+            }
+            else
+            {
+                yi += (t - yi) * (i == 0 ? ar0 : oAr_[i]);
+                if (oLin_ > 0.0 && i == n - 1)
+                    yi = std::max(yi - oLin_, t);
+            }
+            y[i] = yi;
+            total = oMax_ ? std::max(total, yi) : total + yi;
+        }
+        return total;
+    }
+
+    // ---- release behaviour switch (complens/model.py map_release_state) ----
+
+    enum Form { kFormSingle = 0, kFormDual, kFormAuto, kFormOptoSum, kFormOptoMax };
+
+    static int formOf(const ReleaseSpec& r)
+    {
+        if (r.mode == kReleaseOpto && r.optoK >= 1)
+            return r.optoMax ? kFormOptoMax : kFormOptoSum;
+        if (r.mode == kReleaseDual && r.fastMs > 0.0 && r.slowMs > 0.0)
+            return kFormDual;
+        if (r.mode == kReleaseAuto && r.fastMs > 0.0 && r.slowMs > 0.0)
+            return kFormAuto;
+        return kFormSingle;
+    }
+
+    static bool sameOptoStructure(const ReleaseSpec& a, const ReleaseSpec& b)
+    {
+        return a.optoK == b.optoK && (a.optoDoseK > 0.0) == (b.optoDoseK > 0.0)
+               && (a.optoHistK > 0.0) == (b.optoHistK > 0.0) && a.optoHistMid == b.optoHistMid
+               && (a.optoCreep > 0.0) == (b.optoCreep > 0.0)
+               && (a.optoLevelK > 0.0) == (b.optoLevelK > 0.0)
+               && (a.optoLinDbS > 0.0) == (b.optoLinDbS > 0.0);
+    }
+
+    // Initialises the state of behaviour `n` so its output GR equals the current GR of `c`.
+    static void mapReleaseState(ChannelState& c, const ReleaseSpec& o, const ReleaseSpec& n)
+    {
+        const double g = c.gr;
+        const int form = formOf(n);
+        c.hold = 0.0;
+        c.grFast = c.grSlow = c.memory = 0.0;
+        if (form == kFormSingle)
+        {
+            for (auto& y : c.oy)
+                y = 0.0;
+            return;
+        }
+        if (form == kFormDual)
+        {
+            const double f = std::min(std::max(n.fastFraction, 0.0), 1.0);
+            c.grFast = g * f;
+            c.grSlow = g * (1.0 - f);
+            for (auto& y : c.oy)
+                y = 0.0;
+            return;
+        }
+        if (form == kFormAuto)
+        {
+            c.grFast = c.grSlow = c.memory = g;
+            for (auto& y : c.oy)
+                y = 0.0;
+            return;
+        }
+        const bool useMax = form == kFormOptoMax;
+        const int k = n.optoK;
+        if (formOf(o) >= kFormOptoSum && sameOptoStructure(o, n))
+        {
+            double cur = 0.0;
+            for (int i = 0; i < k; ++i)
+                cur = useMax ? std::max(cur, c.oy[i]) : cur + c.oy[i];
+            if (cur > 1.0e-12)
+            {
+                const double s = g / cur;
+                for (int i = 0; i < k; ++i)
+                    c.oy[i] *= s;
+                return;
+            }
+        }
+        double ref = 0.0;
+        for (int i = 0; i < k; ++i)
+            ref = useMax ? std::max(ref, n.optoW[i]) : ref + n.optoW[i];
+        for (int i = 0; i < format::kMaxOptoBranches; ++i)
+            c.oy[i] = 0.0;
+        for (int i = 0; i < k; ++i)
+            c.oy[i] = ref > 1.0e-12 ? g * n.optoW[i] / ref : (useMax ? g : g / static_cast<double>(k));
     }
 
     double softKneeGr(double over) const
@@ -881,7 +1338,18 @@ private:
     double fastFraction_ = 0.5, autoDepth_ = 0.0, autoCurve_ = 1.0;
     double rmsAlpha_ = 0.99, peakRelease_ = 0.99, holdSamples_ = 0.0;
     double tanhDrive_ = 1.0, tanhNorm_ = 1.0, clipLevel_ = 1.0;
-    bool dualMode_ = false, autoMode_ = false;
+    bool dualMode_ = false, autoMode_ = false, useProgram_ = false, optoMode_ = false;
+    double attackScale_ = 1.0;
+
+    // active release behaviour and its opto coefficients
+    int behaviour_ = 0;
+    ReleaseSpec rs_;
+    int oK_ = 0;
+    double oW_[format::kMaxOptoBranches] = {}, oAc_[format::kMaxOptoBranches] = {},
+           oAr_[format::kMaxOptoBranches] = {};
+    double oTr0_ = 1.0, oWref_ = 1.0, oDose_ = 0.0, oLin_ = 0.0, oTa_ = 1.0, oLevelK_ = 0.0,
+           oHistK_ = 0.0, oCreep_ = 0.0;
+    bool oMax_ = false, oExt_ = false, oHistMid_ = false;
     int activeFilters_ = 0;
 
     ChannelState ch_[kMaxChannels];

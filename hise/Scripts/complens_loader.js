@@ -29,19 +29,43 @@
 //
 // The node parameter names are the keys of "parameters" in the .node.json.
 // Bypass is not part of the file and is never set here.
+//
+// Version 3 files with several release behaviours also hold "Release Type" (the index of the
+// default behaviour) in "parameters" and a "release" entry that lists the behaviours in the
+// order of that parameter:
+//   {"parameter": "Release Type", "default": 0,
+//    "behaviours": [{"name": "fixed", "label": "Fixed", "measured": true, "source": "ref"}, ...]}
+// CompLens.getReleaseBehaviours(doc) returns that list (measured behaviours first; the labels
+// of behaviours that were not measured end in "(inferred)"). Switch at run time with
+// node.getParameter("Release Type").setValue(index) (or the root parameter of an exported
+// network): the new behaviour starts at the current gain reduction, without a gain step.
 
 namespace CompLens
 {
 	const var FORMAT = "complens-node";
-	// Version 1 = 335 floats, version 2 = 337 floats (adds the release extension block).
+	// Version 1 = 335 floats, version 2 = 337 floats (adds the release extension block),
+	// version 3 = 537 floats (adds up to three release behaviour blocks).
 	const var VERSION_1 = 1;
 	const var VERSION_2 = 2;
+	const var VERSION_3 = 3;
 	const var MODEL_LENGTH_V1 = 335;
 	const var MODEL_LENGTH_V2 = 337;
+	const var MODEL_LENGTH_V3 = 537;
 
 	// Same names and order as the node (complens/node_format.py NODE_PARAMETERS).
 	const var PARAMETER_NAMES = ["Input", "Threshold", "Ratio", "Knee", "Attack", "Release",
-	                             "Makeup", "Mix", "Stereo Link", "SC Source", "SC HPF", "SC LPF"];
+	                             "Makeup", "Mix", "Stereo Link", "SC Source", "SC HPF", "SC LPF",
+	                             "Release Type"];
+
+	// The release behaviours of a parsed .node.json in the order of the "Release Type"
+	// parameter, or an empty array (a model with one behaviour).
+	function getReleaseBehaviours(doc)
+	{
+		if (!isDefined(doc.release) || !isDefined(doc.release.behaviours))
+			return [];
+
+		return doc.release.behaviours;
+	}
 
 	// Turns a File object, a parsed object or a path string into the parsed object.
 	function parseSource(source)
@@ -203,14 +227,19 @@ namespace CompLens
 			return false;
 		}
 
-		if (doc.version != VERSION_1 && doc.version != VERSION_2)
+		if (doc.version != VERSION_1 && doc.version != VERSION_2 && doc.version != VERSION_3)
 		{
-			Console.print("CompLens: unsupported version " + doc.version + " (expected " + VERSION_1 + " or " + VERSION_2 + ")");
+			Console.print("CompLens: unsupported version " + doc.version + " (expected " + VERSION_1 + ", " + VERSION_2 + " or " + VERSION_3 + ")");
 			return false;
 		}
 
 		var data = doc.data;
-		var expectedLength = doc.version == VERSION_2 ? MODEL_LENGTH_V2 : MODEL_LENGTH_V1;
+		var expectedLength = MODEL_LENGTH_V1;
+
+		if (doc.version == VERSION_2)
+			expectedLength = MODEL_LENGTH_V2;
+		else if (doc.version == VERSION_3)
+			expectedLength = MODEL_LENGTH_V3;
 
 		if (!isDefined(data) || data.length != expectedLength)
 		{

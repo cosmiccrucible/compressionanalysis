@@ -103,13 +103,16 @@ class NodeFormatTests(unittest.TestCase):
         self.assertEqual(nf.TOPOLOGY, ("feedforward", "feedback"))
         self.assertEqual(nf.DETECTOR, ("peak", "rms"))
         self.assertEqual(nf.STEREO_LINK, ("max", "mean", "sum", "independent"))
-        self.assertEqual(nf.RELEASE_MODE, ("single", "program", "dual", "auto"))
+        self.assertEqual(nf.RELEASE_MODE, ("single", "program", "dual", "auto", "opto"))
         self.assertEqual(nf.OUTPUT_STAGE, ("none", "tanh", "clip", "table"))
         self.assertEqual(nf.SIDECHAIN_SOURCE, ("input", "output", "external"))
         self.assertEqual(nf.FILTER_KIND, ("highpass", "lowpass", "peaking", "lowshelf", "highshelf"))
         for field, values in cases.items():
             for i, v in enumerate(values):
-                p = dataclasses.replace(CompressorParams(), **{field: v})
+                extra = {}
+                if field == "release_mode" and v == "opto":
+                    extra = dict(opto_weights=[1.0], opto_charge_ms=[5.0], opto_release_ms=[100.0])
+                p = dataclasses.replace(CompressorParams(), **{field: v}, **extra)
                 d = nf.encode(p)
                 self.assertEqual(d[nf.HEADER + nf.SCALARS.index(field)], float(i), (field, v))
         with self.assertRaises(ValueError):
@@ -122,7 +125,7 @@ class NodeFormatTests(unittest.TestCase):
         d = nf.encode(CompressorParams())
         for bad in (
             [8000.0] + d[1:],                       # magic
-            d[:1] + [3.0] + d[2:],                  # unknown version
+            d[:1] + [4.0] + d[2:],                  # unknown version
             d[:1] + [0.0] + d[2:],                  # unknown version
             d[:2] + [float(nf.LENGTH + 1)] + d[3:],  # declared length
             d[:2] + [float(nf.LENGTH_V1)] + d[3:],   # v2 with a v1 length

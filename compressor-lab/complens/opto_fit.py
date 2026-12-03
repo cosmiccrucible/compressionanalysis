@@ -122,7 +122,8 @@ def _segment_table(manifest: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path] = None,
-                dynamics_analysis: Optional[str | Path] = None) -> Trace:
+                dynamics_analysis: Optional[str | Path] = None, *, probe_wav: Optional[str | Path] = None,
+                recorded_wav: Optional[str | Path] = None, manifest_path: Optional[str | Path] = None) -> Trace:
     """Lock-in GR/level trace of ``<session_dir>/02_dynamics`` at 1 ms.
 
     Uses the alignment delay and rested gain g0 stored in the ``analyze-dynamics``
@@ -130,7 +131,7 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
     analysis reports, only continuous over the whole file.
     """
     ddir = Path(session_dir) / "02_dynamics"
-    manifest = json.loads((ddir / "dynamics.json").read_text(encoding="utf-8"))
+    manifest = json.loads((Path(manifest_path) if manifest_path else ddir / "dynamics.json").read_text(encoding="utf-8"))
     if dynamics_analysis:
         apath = Path(dynamics_analysis)
     else:   # a rest-corrected analysis (write_rest_analysis) takes precedence when present
@@ -160,8 +161,8 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
     else:
         gr = level = None
     if gr is None:
-        probe_all, _ = read_wav(ddir / "probe.wav")
-        proc_all, sr2 = read_wav(ddir / "recorded.wav")
+        probe_all, _ = read_wav(probe_wav or ddir / "probe.wav")
+        proc_all, sr2 = read_wav(recorded_wav or ddir / "recorded.wav")
         if sr2 != sr:
             raise ValueError("sample rate mismatch between probe and recording")
         probe = np.ascontiguousarray(probe_all[:, 0])
@@ -1214,7 +1215,9 @@ def _static_signature(static: CompressorParams) -> int:
 
 
 def build_main_trace(session_dir: str | Path, name: str, static: CompressorParams,
-                     scratch: Optional[str | Path] = None, log: Callable[[str], None] = lambda s: None
+                     scratch: Optional[str | Path] = None, log: Callable[[str], None] = lambda s: None,
+                     *, probe_wav: Optional[str | Path] = None, recorded_wav: Optional[str | Path] = None,
+                     manifest_path: Optional[str | Path] = None, analysis_path: Optional[str | Path] = None
                      ) -> MainTrace:
     """Lock-in GR at each segment's carrier and the static target of every segment of
     ``<session_dir>/01_main`` (aligned capture, as the analysis aligns it).
@@ -1226,11 +1229,19 @@ def build_main_trace(session_dir: str | Path, name: str, static: CompressorParam
     of each segment is the mean of the model's sidechain-filter + peak-detector + static
     curve output over the segment's last 0.5 s (hyst sweeps: per 100 ms piece), computed on
     the actual probe audio, i.e. per carrier and waveform.
+
+    A wizard reference take (``main`` or ``main_long`` probe) is given by ``probe_wav`` /
+    ``recorded_wav`` / ``manifest_path`` / ``analysis_path`` (its ``analysis/analysis.json``);
+    ``session_dir`` is then unused. ``name`` keys the cache file (``maintrace_<name>.npz``).
     """
     from .analysis import load_capture
     mdir = Path(session_dir) / "01_main"
-    manifest = json.loads((mdir / "probe.json").read_text(encoding="utf-8"))
-    analysis = json.loads((mdir / "analysis" / "analysis.json").read_text(encoding="utf-8"))
+    manifest_path = Path(manifest_path) if manifest_path else mdir / "probe.json"
+    probe_wav = Path(probe_wav) if probe_wav else mdir / "probe.wav"
+    recorded_wav = Path(recorded_wav) if recorded_wav else mdir / "recorded.wav"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    analysis = json.loads((Path(analysis_path) if analysis_path
+                           else mdir / "analysis" / "analysis.json").read_text(encoding="utf-8"))
     sr = int(manifest["sample_rate"])
     step = int(round(sr * DT))
     table = _main_table(manifest)
@@ -1254,7 +1265,7 @@ def build_main_trace(session_dir: str | Path, name: str, static: CompressorParam
         gr, u, g0 = z["gr"], z["u"], {"1000": float(z["g0_1k"]), "4000": float(z["g0_4k"])}
     else:
         log(f"main trace {name}: loading capture")
-        cap = load_capture(mdir / "probe.wav", mdir / "recorded.wav", mdir / "probe.json")
+        cap = load_capture(probe_wav, recorded_wav, manifest_path)
         probe, proc = cap.probe[:, 0], cap.processed[:, 0]
         lut = _target_lut(static)
         u = np.zeros(len(rows))
@@ -1585,9 +1596,27 @@ def _pmap(workers: int, jobs: list[tuple[Callable[..., Any], tuple]]) -> list[An
         return [f.result() for f in futs]
 
 
+def resolve_engine(engine: str = "auto") -> str:
+    """"numpy" | "torch"; "auto" = torch when CUDA is available, else numpy."""
+    if engine == "auto":
+        try:
+            import torch
+            return "torch" if torch.cuda.is_available() else "numpy"
+        except ImportError:
+            return "numpy"
+    if engine not in ("numpy", "torch"):
+        raise ValueError(f"engine must be numpy, torch or auto, not {engine!r}")
+    return engine
+
+
 def fit_session(tr: Trace, static: CompressorParams, seed: int = 20261128, quick: bool = False,
-                log: Callable[[str], None] = lambda s: None, workers: int = 1) -> dict[str, Any]:
+                log: Callable[[str], None] = lambda s: None, workers: int = 1, engine: str = "numpy",
+                device: str = "auto", budget_s: Optional[float] = None) -> dict[str, Any]:
     """Fit all variants to one trace under both objectives (OBJECTIVES)."""
+    if engine == "torch":
+        from . import opto_torch
+        return opto_torch.fit_session(tr, static, seed=seed, quick=quick, log=log, device=device,
+                                      budget_s=budget_s)
     off = sine_detector_offset_db(static, int(tr.manifest["sample_rate"]))
     out: dict[str, Any] = {"detector_offset_db": off, "objectives": {o: {} for o in OBJECTIVES}}
     jobs = []
@@ -1631,8 +1660,13 @@ def predict_other(tr: Trace, static: CompressorParams, v: Variant, theta: np.nda
 
 def fit_joint(traces: list[Trace], statics: list[CompressorParams], v: Variant, seed: int = 20261128,
               quick: bool = False, objective: str = "logtime_t90",
-              log: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
+              log: Callable[[str], None] = lambda s: None, engine: str = "numpy", device: str = "auto",
+              budget_s: Optional[float] = None) -> dict[str, Any]:
     """Shared release parameters over several sessions, each with its own static curve."""
+    if engine == "torch":
+        from . import opto_torch
+        return opto_torch.fit_joint(traces, statics, v, seed=seed, quick=quick, objective=objective, log=log,
+                                    device=device, budget_s=budget_s)
     sims = [Sim(t, s, sine_detector_offset_db(s, int(t.manifest["sample_rate"])))
             for t, s in zip(traces, statics)]
     prob = Problem(traces, sims, weighting=objective)
@@ -1855,10 +1889,13 @@ def run_fit_opto(session_dir: str | Path, out_dir: Optional[str | Path] = None,
                  cross_sessions: Optional[list[str | Path]] = None, scratch: Optional[str | Path] = None,
                  validate: bool = True, quick: bool = False, seed: int = 20261128,
                  workers: int = 1, model_name: str = "la2a",
-                 log: Callable[[str], None] = print) -> dict[str, Any]:
+                 log: Callable[[str], None] = print, engine: str = "numpy", device: str = "auto",
+                 budget_s: Optional[float] = None) -> dict[str, Any]:
     """Whole analysis: fit variants on session_dir, cross-session check, joint refit, validation.
 
     workers > 1 runs the variant fits and the (slow, audio-rate) checks in a process pool.
+    ``engine`` "torch": the variant fits and the joint refit run on the GPU (``opto_torch``), one
+    after the other in this process (``workers`` then only applies to the audio-rate checks).
     """
     sdir = Path(session_dir)
     out_dir = Path(out_dir) if out_dir else sdir
@@ -1873,7 +1910,8 @@ def run_fit_opto(session_dir: str | Path, out_dir: Optional[str | Path] = None,
                   "n_holdout": int(tr.holdout_idx.size)},
     }
     log("fitting variants")
-    prim = fit_session(tr, static, seed=seed, quick=quick, log=log, workers=workers)
+    prim = fit_session(tr, static, seed=seed, quick=quick, log=log, workers=workers, engine=engine,
+                       device=device, budget_s=budget_s)
     rep["primary"] = prim
     obj = "logtime_t90"
     rep["recommended_objective"] = obj
@@ -1904,9 +1942,13 @@ def run_fit_opto(session_dir: str | Path, out_dir: Optional[str | Path] = None,
     # Stage A: everything that needs only the primary fit (and the joint fit, in parallel).
     jobs: list[tuple[Callable[..., Any], tuple]] = []
     tags: list[tuple] = []
+    jr_torch = None
     if len(traces) > 1:
-        jobs.append((fit_joint, (traces, statics, var, seed, quick, obj)))
-        tags.append(("joint",))
+        if engine == "torch":      # GPU: in this process, not in the worker pool
+            jr_torch = fit_joint(traces, statics, var, seed, quick, obj, log, "torch", device, budget_s)
+        else:
+            jobs.append((fit_joint, (traces, statics, var, seed, quick, obj)))
+            tags.append(("joint",))
     if validate:
         jobs += [(control_rate_agreement, (model, tr, sdir / "02_dynamics" / "probe.wav")),
                  (main_probe_release_taus, (model, sdir)),
@@ -1919,7 +1961,7 @@ def run_fit_opto(session_dir: str | Path, out_dir: Optional[str | Path] = None,
             tags += [("cross_taus", i), ("cross_val", i)]
     log(f"stage A: {len(jobs)} jobs")
     res = dict(zip(tags, _pmap(workers, jobs)))
-    jr = res.get(("joint",))
+    jr = jr_torch if engine == "torch" and len(traces) > 1 else res.get(("joint",))
     if validate:
         rep["agreement"] = res[("agreement",)]
         rep["primary_main_probe_release"] = res[("primary_taus",)]
@@ -2132,8 +2174,12 @@ def run_fit_opto_v2(session_dir: str | Path, out_dir: Optional[str | Path] = Non
                     v1_json: Optional[str | Path] = None, v1_model: Optional[str | Path] = None,
                     variants: Optional[list[str]] = None, write: bool = True, t90_mu: float = T90_MU,
                     audio_workers: int = AUDIO_WORKERS, model_name: str = "la2a",
-                    log: Callable[[str], None] = print) -> dict[str, Any]:
+                    log: Callable[[str], None] = print, engine: str = "numpy", device: str = "auto",
+                    budget_s: Optional[float] = None) -> dict[str, Any]:
     """Joint fit of the refined opto variants (dynamics probe + main-probe segments).
+
+    ``engine`` "torch" runs the joint fits on the GPU (``opto_torch.fit_joint_job``, ``budget_s``
+    seconds per fit, sequentially); the evaluation and the audio-rate checks are unchanged.
 
     Writes ``opto_fit_v2.json`` / ``opto_fit_v2.md`` and the recommended model
     ``model_la2a_opto.json`` (the previous one is kept as ``model_la2a_opto_v1.json``).
@@ -2146,6 +2192,11 @@ def run_fit_opto_v2(session_dir: str | Path, out_dir: Optional[str | Path] = Non
     t_all = time.time()
     c2 = _joint_context(sdir, sc, 1e-12, log)
     c1 = _joint_context(c1dir, sc, 1e-12, log) if c1dir else None
+    if engine == "torch":
+        from . import opto_torch
+        jfn, jextra, fit_workers = opto_torch.fit_joint_job, (device, budget_s, c2), 1
+    else:
+        jfn, jextra, fit_workers = _fit_joint_job, (), workers
     dirs = {"s2": sdir}
     if c1dir:
         dirs["s1"] = c1dir
@@ -2161,9 +2212,9 @@ def run_fit_opto_v2(session_dir: str | Path, out_dir: Optional[str | Path] = Non
 
     # stage 1: every variant, seeded with v1 (and the random multistart)
     log(f"stage 1: {len(specs)} joint fits")
-    jobs = [(_fit_joint_job, (str(sdir), sc, f, seed, quick, [(v1flags, v1theta.tolist())], False, t90_mu))
+    jobs = [(jfn, (str(sdir), sc, f, seed, quick, [(v1flags, v1theta.tolist())], False, t90_mu) + jextra)
             for _, f in specs]
-    res1 = _pmap(workers, jobs)
+    res1 = _pmap(fit_workers, jobs)
     for (n, _), r in zip(specs, res1):
         log(f"  {n}: objective {r['objective_value']:.4f}, {r['seconds']:.0f} s, {r['evals']} evals")
     # stage 2: polish each variant from its nested (simpler) variants' optima
@@ -2172,8 +2223,8 @@ def run_fit_opto_v2(session_dir: str | Path, out_dir: Optional[str | Path] = Non
     for (n, f), r in zip(specs, res1):
         seeds = [(f2, r2["theta"]) for (n2, f2), r2 in zip(specs, res1)
                  if n2 != n and _flags_subset(f2, f)] + [(f, r["theta"])]
-        jobs.append((_fit_joint_job, (str(sdir), sc, f, seed + 1, quick, seeds, True, t90_mu)))
-    res2 = _pmap(workers, jobs)
+        jobs.append((jfn, (str(sdir), sc, f, seed + 1, quick, seeds, True, t90_mu) + jextra))
+    res2 = _pmap(fit_workers, jobs)
     fits = []
     for (n, f), r1, r2 in zip(specs, res1, res2):
         best = r2 if r2["objective_value"] < r1["objective_value"] else r1

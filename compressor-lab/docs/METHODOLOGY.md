@@ -441,7 +441,8 @@ Rested-gain check: `fit-opto --rest-from-tails` re-runs analyze-dynamics with g0
 the initial rest (here by 1.24 dB), which shifts every GR curve and the t90 values of the slow cells. Check
 the "reference burst not starting from 0" flags of the dynamics report before fitting.
 
-The C++ core, the node format and the HISE export do not support `opto` yet.
+The C++ core, the node format (version 3) and the HISE export support `opto` (sum and max forms)
+and the switchable release behaviours; see the "Release behaviours" section of HISE_INTEGRATION.md.
 
 ## 7. Sidechain filtering
 

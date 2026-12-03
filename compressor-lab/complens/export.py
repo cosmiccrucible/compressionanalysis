@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import math
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 from xml.dom import minidom
 
 import numpy as np
 
 from .model import CompressorParams
 from .profiles import ParamSpec, get_profile
+
+MAX_OPTO_BRANCHES = 4      # same limit as node_format
 
 
 def _f(v: float) -> str:
@@ -105,6 +108,8 @@ def _cpp_set_parameter(specs: list[ParamSpec]) -> str:
             call = "setSidechainHPF(value)"
         elif field == "sc_lpf_hz":
             call = "setSidechainLPF(value)"
+        elif field == "release_behaviour":
+            call = "setReleaseBehaviour((int)(value + 0.5f))"
         else:
             continue
         lines.append(f"            case {i}: {call}; break;")
@@ -115,32 +120,467 @@ def _cpp_set_parameter(specs: list[ParamSpec]) -> str:
 
 
 def _refuse_unsupported(p: CompressorParams) -> None:
-    """The per-model exporters only implement single / program / dual / auto.
-    An unknown mode used to fall through to 'auto' with its fields unset and
-    silently export a plain single release."""
-    if p.release_mode not in ("single", "program", "dual", "auto"):
-        raise ValueError(f"export does not support release_mode {p.release_mode!r}; "
-                         "use the runtime node (node_format) once it supports it")
+    """The per-model exporters implement single / program / dual / auto and the opto sum and
+    max forms, alone or as switchable release behaviours. An unknown mode used to fall
+    through to 'auto' with its fields unset and silently export a plain single release."""
+    from .model import RELEASE_MODES, behaviour_params
+    modes = [p.release_mode] + [behaviour_params(p, n).release_mode for n in p.release_behaviours]
+    for m in modes:
+        if m not in RELEASE_MODES:
+            raise ValueError(f"export does not support release_mode {m!r}")
+    for r in ([p] if not p.release_behaviours else
+              [behaviour_params(p, n) for n in p.release_behaviours]):
+        if r.release_mode == "opto" and len(r.opto_weights) > MAX_OPTO_BRANCHES:
+            raise ValueError(f"export supports at most {MAX_OPTO_BRANCHES} opto branches")
+
+
+def _ext_info(p: CompressorParams) -> Optional[dict[str, Any]]:
+    """Release behaviour info of a model that needs the extended generated code (release
+    behaviours, the opto mode, a linear release, a hold or a program release table); None for a plain
+    single-behaviour model, whose generated text is unchanged. ``top`` is the default behaviour's single-behaviour model."""
+    from .model import RELEASE_BLOCK_FIELDS
+    from .node_format import behaviour_label, effective_behaviours
+    beh, default = effective_behaviours(p)
+    if not beh and (p.release_lin_db_s > 0.0 or p.hold_ms > 0.01
+                    or (p.release_mode == "program" and p.release_taus_ms)):
+        # The plain generated code has no linear release, no hold in the SNEX header and only
+        # an approximate program release (releaseProgram); such models use the extended code
+        # as a single behaviour.
+        block = {f: getattr(p, f) for f in RELEASE_BLOCK_FIELDS}
+        block["measured"] = True
+        beh = [("fixed", block, p)]
+    if not beh:
+        return None
+    return {"beh": beh, "default": default, "top": beh[default][2],
+            "labels": [behaviour_label(n, bool(b.get("measured", True))) for n, b, _ in beh]}
+
+
+def release_profile(profile: str, p: CompressorParams) -> list[ParamSpec]:
+    """``get_profile`` plus the discrete Release behaviour selector: with two or more release
+    behaviours the "Release" parameter (the release time in the profiles) becomes the
+    selector (a value per behaviour, measured ones first, inferred ones labelled); a profile
+    without a Release control gets it appended. Unchanged for fewer behaviours."""
+    specs = get_profile(profile, p)
+    info = _ext_info(p)
+    if info is None or len(info["beh"]) < 2:
+        return specs
+    sel = ParamSpec("Release", "Release", 0.0, float(len(info["beh"]) - 1), 1.0,
+                    "release_behaviour", float(info["default"]), tuple(info["labels"]))
+    out = [sel if s.id == "Release" else s for s in specs]
+    if not any(s.id == "Release" for s in specs):
+        out.append(sel)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# release behaviours / opto in the generated C++ header
+# ---------------------------------------------------------------------------
+
+_MODE_ID = {"single": 0, "program": 1, "dual": 2, "auto": 3, "opto": 4}
+
+
+def _d(v: float) -> str:
+    """Double literal (the opto state is double: float32 stalls the slow branches)."""
+    if not math.isfinite(v):
+        v = 0.0
+    s = f"{v:.12g}"
+    if "." not in s and "e" not in s.lower():
+        s += ".0"
+    return s
+
+
+def _cpp_behaviour_init(name: str, block: dict[str, Any], r: CompressorParams) -> str:
+    from .model import RELEASE_BEHAVIOUR_NAMES
+    taus = [(float(a), float(b)) for a, b in r.release_taus_ms][:16]
+    taus += [(0.0, 0.0)] * (16 - len(taus))
+    k = len(r.opto_weights) if r.release_mode == "opto" else 0
+
+    def arr(vals: list[float]) -> str:
+        v = [float(x) for x in vals][:MAX_OPTO_BRANCHES]
+        v += [0.0] * (MAX_OPTO_BRANCHES - len(v))
+        return "{ " + ", ".join(_d(x) for x in v) + " }"
+
+    return ("{ " + ", ".join([
+        str(RELEASE_BEHAVIOUR_NAMES.index(name)), "1" if block.get("measured", True) else "0",
+        str(_MODE_ID[r.release_mode]), _f(r.attack_ms), _f(r.release_ms),
+        _f(max(0.0, r.release_lin_db_s)), _f(r.release_fast_ms), _f(r.release_slow_ms),
+        _f(r.release_fast_fraction), _f(r.release_memory_ms), _f(r.release_auto_depth),
+        _f(r.release_auto_curve), _f(r.hold_ms),
+        str(min(len(r.release_taus_ms), 16)),
+        "{ " + ", ".join("{ " + _f(a) + ", " + _f(b) + " }" for a, b in taus) + " }",
+        str(k), arr(r.opto_weights if k else []),
+        arr(([r.attack_ms] + list(r.opto_charge_ms[1:])) if k else []),
+        arr(r.opto_release_ms if k else []),
+        _d(r.opto_dose_k), _d(r.opto_level_k), _d(r.opto_hist_k),
+        "1" if r.opto_hist_mid else "0", _d(r.opto_creep),
+        "1" if r.opto_combine == "max" else "0", _d(max(0.0, r.opto_lin_db_s)),
+    ]) + " }")
+
+
+_CPP_EXT_STRUCT = """struct ReleaseBehaviour
+{
+    int name;        // 0 fixed, 1 auto, 2 opto
+    int measured;    // 1 measured, 0 inferred (not measured)
+    int mode;        // 0 single, 1 program, 2 dual, 3 auto (legacy), 4 opto
+    float attackMs;  // the behaviour's attack (opto: branch 0 charge time constant)
+    float releaseMs;
+    float linDbS;    // linear release rate in dB/s (single / program), 0 = off
+    float fastMs;
+    float slowMs;
+    float fastFraction;
+    float memoryMs;
+    float autoDepth;
+    float autoCurve;
+    float holdMs;
+    int tauCount;
+    CurvePoint taus[16];   // program release: (grDb, tauMs)
+    int optoK;             // opto: branch count
+    double optoW[4];       // branch weights
+    double optoCharge[4];  // charge time constants (ms); [0] = the attack
+    double optoRelease[4]; // release time constants (ms)
+    double optoDose;
+    double optoLevel;
+    double optoHist;
+    int optoHistMid;
+    double optoCreep;
+    int optoMax;           // 0 sum, 1 max combiner
+    double optoLin;        // dB/s
+};
+
+"""
+
+_CPP_EXT_PUBLIC = """    // ---- release behaviours -------------------------------------------------
+    int getReleaseBehaviourCount() const { return parameters_.releaseBehaviourCount; }
+    int getReleaseBehaviour() const { return parameters_.releaseBehaviour; }
+    // Display order: measured behaviours first; the others are labelled "(inferred)".
+    static const char* releaseBehaviourLabel(int i)
+    {
+        static const char* const labels[] = { @LABELS@ };
+        return (i >= 0 && i < @COUNT@) ? labels[i] : "";
+    }
+
+    // Switches the release behaviour (index in display order). The new behaviour's state is
+    // initialised from the current GR so its output GR equals the current GR (no gain step),
+    // then it follows its own law:
+    //   single / program / lin: gr = g, hold = 0
+    //   dual: fast = g * f, slow = g * (1 - f)
+    //   legacy auto: fast = slow = memory = g
+    //   opto sum / max: states carried (and rescaled so the combiner gives g) when the old
+    //     behaviour is opto with the same variant structure, else y_i = g * w_i / sum(w)
+    //     (sum) or g * w_i / max(w) (max)
+    void setReleaseBehaviour(int index)
+    {
+        const int count = parameters_.releaseBehaviourCount;
+        if (count <= 0)
+            return;
+        index = std::clamp(index, 0, count - 1);
+        if (index == parameters_.releaseBehaviour)
+            return;
+        const ReleaseBehaviour old = parameters_.releaseBehaviours[parameters_.releaseBehaviour];
+        parameters_.releaseBehaviour = index;
+        applyBehaviour(parameters_.releaseBehaviours[index]);
+        updateCoefficients();
+        for (auto& c : channel_)
+            mapReleaseState(c, old, parameters_.releaseBehaviours[index]);
+    }
+
+"""
+
+_CPP_EXT_PRIVATE = """    // ---- release behaviours / opto ----------------------------------------------
+    static constexpr double kOptoDoseRefDb = 10.0;
+    enum Form { FormSingle = 0, FormDual, FormAuto, FormOptoSum, FormOptoMax };
+
+    static int formOf(const ReleaseBehaviour& b)
+    {
+        if (b.mode == 4 && b.optoK >= 1)
+            return b.optoMax ? FormOptoMax : FormOptoSum;
+        if (b.mode == 2 && b.fastMs > 0.0f && b.slowMs > 0.0f)
+            return FormDual;
+        if (b.mode == 3 && b.fastMs > 0.0f && b.slowMs > 0.0f)
+            return FormAuto;
+        return FormSingle;
+    }
+
+    static bool sameOptoStructure(const ReleaseBehaviour& a, const ReleaseBehaviour& b)
+    {
+        return a.optoK == b.optoK && (a.optoDose > 0.0) == (b.optoDose > 0.0)
+               && (a.optoHist > 0.0) == (b.optoHist > 0.0) && a.optoHistMid == b.optoHistMid
+               && (a.optoCreep > 0.0) == (b.optoCreep > 0.0)
+               && (a.optoLevel > 0.0) == (b.optoLevel > 0.0)
+               && (a.optoLin > 0.0) == (b.optoLin > 0.0);
+    }
+
+    void applyBehaviour(const ReleaseBehaviour& b)
+    {
+        parameters_.releaseMode = b.mode;
+        // The Attack knob is kept across switches: the behaviour's attack is the knob scaled by
+        // the behaviour's attack / the attack of the model (as CompLensCore does).
+        attackScale_ = b.attackMs / std::max(attackRefMs_, 1.0e-6f);
+        parameters_.attackMs = attackKnobMs_ * attackScale_;
+        parameters_.releaseMs = b.releaseMs;
+        parameters_.releaseLinDbS = b.linDbS;
+        parameters_.releaseFastMs = b.fastMs;
+        parameters_.releaseSlowMs = b.slowMs;
+        parameters_.releaseFastFraction = b.fastFraction;
+        parameters_.releaseMemoryMs = b.memoryMs;
+        parameters_.releaseAutoDepth = b.autoDepth;
+        parameters_.releaseAutoCurve = b.autoCurve;
+        parameters_.holdMs = b.holdMs;
+        parameters_.releaseDual = (b.mode == 2 && b.fastMs > 0.0f && b.slowMs > 0.0f) ? 1 : 0;
+        parameters_.releaseAuto = (b.mode == 3 && b.fastMs > 0.0f && b.slowMs > 0.0f) ? 1 : 0;
+        parameters_.releaseProgram = 0.0f;
+        parameters_.releaseTauCount = b.tauCount;
+        for (int i = 0; i < 16; ++i)
+            parameters_.releaseTaus[i] = b.taus[i];
+    }
+
+    static void mapReleaseState(ChannelState& c, const ReleaseBehaviour& o, const ReleaseBehaviour& n)
+    {
+        const double g = c.grDb;
+        const int form = formOf(n);
+        double prev[4];
+        for (int i = 0; i < 4; ++i)
+            prev[i] = c.opto[i];
+        c.hold = 0.0f;
+        c.grFast = c.grSlow = c.memory = 0.0f;
+        for (auto& y : c.opto)
+            y = 0.0;
+        if (form == FormDual)
+        {
+            const double f = std::min(std::max((double)n.fastFraction, 0.0), 1.0);
+            c.grFast = (float)(g * f);
+            c.grSlow = (float)(g * (1.0 - f));
+            return;
+        }
+        if (form == FormAuto)
+        {
+            c.grFast = c.grSlow = c.memory = (float)g;
+            return;
+        }
+        if (form == FormSingle)
+            return;
+        const bool useMax = form == FormOptoMax;
+        const int k = n.optoK;
+        if (formOf(o) >= FormOptoSum && sameOptoStructure(o, n))
+        {
+            double cur = 0.0;
+            for (int i = 0; i < k; ++i)
+                cur = useMax ? std::max(cur, prev[i]) : cur + prev[i];
+            if (cur > 1.0e-12)
+            {
+                for (int i = 0; i < k; ++i)
+                    c.opto[i] = prev[i] * (g / cur);
+                return;
+            }
+        }
+        double ref = 0.0;
+        for (int i = 0; i < k; ++i)
+            ref = useMax ? std::max(ref, n.optoW[i]) : ref + n.optoW[i];
+        for (int i = 0; i < k; ++i)
+            c.opto[i] = ref > 1.0e-12 ? g * n.optoW[i] / ref : (useMax ? g : g / (double)k);
+    }
+
+    static double stepFraction(double ms, double sr)
+    {
+        return -std::expm1(-1.0 / std::max(ms * 0.001 * sr, 1.0));
+    }
+
+    void updateOptoCoefficients()
+    {
+        const ReleaseBehaviour& b = parameters_.releaseBehaviours[parameters_.releaseBehaviour];
+        optoMode_ = b.mode == 4 && b.optoK >= 1;
+        // The Release knob (releaseMs, if exposed) stretches the release time; 1 at the default.
+        releaseScale_ = std::max((double)parameters_.releaseMs, 0.1) / std::max((double)b.releaseMs, 0.1);
+        releaseLinStep_ = parameters_.releaseLinDbS > 0.0f
+                              ? (float)((double)parameters_.releaseLinDbS / (sampleRate_ * releaseScale_)) : 0.0f;
+        if (!optoMode_)
+            return;
+        const double sr = sampleRate_;
+        const int k = b.optoK;
+        optoK_ = k;
+        for (int i = 0; i < k; ++i)
+        {
+            optoW_[i] = b.optoW[i];
+            optoAc_[i] = stepFraction(i == 0 ? (double)parameters_.attackMs : b.optoCharge[i], sr);
+            optoAr_[i] = stepFraction(b.optoRelease[i] * releaseScale_, sr);
+        }
+        optoTr0_ = std::max(b.optoRelease[0] * releaseScale_ * 0.001 * sr, 1.0);
+        optoWref_ = std::max(b.optoW[k - 1] * kOptoDoseRefDb, 1.0e-6);
+        optoDose_ = b.optoDose;
+        optoMax_ = b.optoMax != 0;
+        optoLin_ = b.optoLin > 0.0 ? b.optoLin / (sr * releaseScale_) : 0.0;
+        optoExt_ = b.optoLevel > 0.0 || b.optoHist > 0.0 || b.optoHistMid != 0 || b.optoCreep > 0.0;
+        optoTa_ = std::max((double)parameters_.attackMs * 0.001 * sr, 1.0);
+        optoLevel_ = b.optoLevel;
+        optoHist_ = b.optoHist;
+        optoHistMid_ = b.optoHistMid != 0;
+        optoCreep_ = b.optoCreep;
+    }
+
+    // One sample of the opto recursion (complens/model.py opto_step): updates y, returns GR dB.
+    double optoStep(double* y, double tgt) const
+    {
+        const int n = optoK_;
+        const double ar0 = optoDose_ > 0.0
+                               ? -std::expm1(-1.0 / (optoTr0_ * (1.0 + optoDose_ * y[n - 1] / optoWref_)))
+                               : optoAr_[0];
+        double total = 0.0;
+        const double hf = (optoExt_ && optoHist_ > 0.0) ? 1.0 + optoHist_ * (y[n - 1] / optoWref_) : 1.0;
+        for (int i = 0; i < n; ++i)
+        {
+            double t = optoW_[i] * tgt;
+            if (optoExt_ && i == n - 1 && optoCreep_ > 0.0)
+                t *= 1.0 + optoCreep_;
+            double yi = y[i];
+            if (t > yi)
+            {
+                double a = optoAc_[i];
+                if (optoExt_ && i == 0)
+                {
+                    double f = hf;
+                    if (optoLevel_ > 0.0)
+                        f *= 1.0 + optoLevel_ * (t - yi) / kOptoDoseRefDb;
+                    a = f == 1.0 ? optoAc_[0] : -std::expm1(-f / optoTa_);
+                }
+                else if (optoExt_ && optoHistMid_ && i < n - 1 && hf != 1.0)
+                    a = -std::expm1(std::log1p(-optoAc_[i]) * hf);
+                yi += (t - yi) * a;
+            }
+            else
+            {
+                yi += (t - yi) * (i == 0 ? ar0 : optoAr_[i]);
+                if (optoLin_ > 0.0 && i == n - 1)
+                    yi = std::max(yi - optoLin_, t);
+            }
+            y[i] = yi;
+            total = optoMax_ ? std::max(total, yi) : total + yi;
+        }
+        return total;
+    }
+
+    float programReleaseCoeff(float gr) const
+    {
+        const int n = parameters_.releaseTauCount;
+        double tau;
+        if (gr <= parameters_.releaseTaus[0].overDb)
+            tau = parameters_.releaseTaus[0].grDb;
+        else if (gr >= parameters_.releaseTaus[n - 1].overDb)
+            tau = parameters_.releaseTaus[n - 1].grDb;
+        else
+        {
+            int i = 1;
+            while (i < n - 1 && gr > parameters_.releaseTaus[i].overDb)
+                ++i;
+            const double x0 = parameters_.releaseTaus[i - 1].overDb, x1 = parameters_.releaseTaus[i].overDb;
+            const double y0 = parameters_.releaseTaus[i - 1].grDb, y1 = parameters_.releaseTaus[i].grDb;
+            tau = y0 + (gr - x0) / (x1 - x0) * (y1 - y0);
+        }
+        return std::exp(-1.0f / std::max((float)(tau * releaseScale_) * 0.001f * (float)sampleRate_, 1.0f));
+    }
+
+"""
+
+
+def _swap(text: str, old: str, new: str) -> str:
+    if old not in text:
+        raise AssertionError(f"extended precision patch: {old!r} not found")
+    return text.replace(old, new)
+
+
+def _ext_precision_cpp(text: str) -> str:
+    """Extended code path only: the release coefficient and the release recursion in double
+    (float32 coefficients of long releases leave up to 0.011 dB of drift against the double
+    reference). The plain generated text is not touched."""
+    text = _swap(text, "    void updateCoefficients()" + "\n",
+                 "    static double smoothCoeffD(double ms, double sr)" + "\n" + "    {" + "\n"
+                 + "        return std::exp(-1.0 / std::max(ms * 0.001 * sr, 1.0));" + "\n" + "    }" + "\n" + "\n"
+                 + "    void updateCoefficients()" + "\n")
+    text = _swap(text, "releaseCoeff_ = smoothCoeff(parameters_.releaseMs, sampleRate_);",
+                 "releaseCoeff_ = smoothCoeffD(parameters_.releaseMs, sampleRate_);")
+    text = _swap(text, "float releaseCoeff_ = 0.999f;", "double releaseCoeff_ = 0.999;")
+    text = _swap(text, "float coeff = releaseCoeff_;", "double coeff = releaseCoeff_;")
+    text = _swap(text, "c.grDb = coeff * c.grDb + (1.0f - coeff) * target;",
+                 "c.grDb = (float)(coeff * c.grDb + (1.0 - coeff) * target);")
+    return text
+
+
+def _ext_precision_snex(text: str) -> str:
+    """Extended SNEX code path only: the release coefficient and its recursion in double."""
+    text = _swap(text, "float releaseCoeff = 0.999f;", "double releaseCoeff = 0.999;")
+    text = _swap(text, "releaseCoeff = Math.exp(-1.0f / Math.max(releaseMs * 0.001f * (float)sr, 1.0f));",
+                 "releaseCoeff = Math.exp(-1.0 / Math.max((double)releaseMs * 0.001 * sr, 1.0));")
+    text = _swap(text, "float releaseCoeffFor(float gr)", "double releaseCoeffFor(float gr)")
+    text = _swap(text, "return Math.exp(-1.0f / Math.max((float)tau * 0.001f * (float)sr, 1.0f));",
+                 "return Math.exp(-1.0 / Math.max(tau * 0.001 * sr, 1.0));")
+    text = text.replace("float rc = releaseCoeffFor(", "double rc = releaseCoeffFor(")
+    text = re.sub(r"float v = rc \* (\w+) \+ \(1\.0f - rc\) \* t;",
+                  r"float v = (float)(rc * \1 + (1.0 - rc) * t);", text)
+    text = re.sub(r"(gr[01]) = rc \* gr([01]) \+ \(1\.0f - rc\) \* (t[01]);",
+                  r"\1 = (float)(rc * gr\2 + (1.0 - rc) * \3);", text)
+    return text
 
 
 def generate_cpp_header(p: CompressorParams, name: str = "UniversalCompressor",
                         parametric: bool = False, profile: str = "clone") -> str:
     _refuse_unsupported(p)
+    info = _ext_info(p)
+    top = info["top"] if info else p       # release fields of the default behaviour
     curve = [] if parametric else _clean_curve(p.curve, 64)
-    specs = get_profile(profile, p)
+    specs = release_profile(profile, p)
     curve_x = ", ".join(_f(x) for x, _ in curve)
     curve_y = ", ".join(_f(y) for _, y in curve)
     filters = p.sidechain_filters[:2]
     filter_count = len(filters)
     f0 = filters[0] if filter_count > 0 else {"kind": "highpass", "freq_hz": 20.0, "q": 0.707, "gain_db": 0.0}
     f1 = filters[1] if filter_count > 1 else {"kind": "highpass", "freq_hz": 20.0, "q": 0.707, "gain_db": 0.0}
-    release_count = len(p.release_taus_ms)
-    rel_x = ", ".join(_f(float(x)) for x, _ in p.release_taus_ms) if release_count else "0.0f"
-    rel_y = ", ".join(_f(float(y)) for _, y in p.release_taus_ms) if release_count else _f(p.release_ms)
+    release_count = len(top.release_taus_ms)
+    rel_x = ", ".join(_f(float(x)) for x, _ in top.release_taus_ms) if release_count else "0.0f"
+    rel_y = ", ".join(_f(float(y)) for _, y in top.release_taus_ms) if release_count else _f(top.release_ms)
+    ext_struct = ext_params = ext_public = ext_private = ext_members = ext_channel = ""
+    ext_update = ext_gain_pre = ext_program = ext_lin = ext_channel_reset = ""
+    attack_set = "parameters_.attackMs = std::max(0.01f, v); "
+    if info is not None:
+        n_beh = len(info["beh"])
+        ext_struct = _CPP_EXT_STRUCT
+        inits = [_cpp_behaviour_init(n, b, r) for n, b, r in info["beh"]]
+        inits += ["{ 0 }"] * (3 - n_beh)
+        ext_params = (
+            f"    float releaseLinDbS = {_f(max(0.0, top.release_lin_db_s))};\n"
+            f"    int releaseBehaviourCount = {n_beh};\n"
+            f"    int releaseBehaviour = {info['default']};\n"
+            "    ReleaseBehaviour releaseBehaviours[3] = {\n        "
+            + ",\n        ".join(inits) + "\n    };\n\n")
+        ext_public = (_CPP_EXT_PUBLIC.replace("@COUNT@", str(n_beh)).replace(
+            "@LABELS@", ", ".join('"' + s + '"' for s in info["labels"])) + "\n")
+        ext_private = _CPP_EXT_PRIVATE
+        ext_members = """    bool optoMode_ = false;
+    int optoK_ = 0;
+    double optoW_[4] = {}, optoAc_[4] = {}, optoAr_[4] = {};
+    double optoTr0_ = 1.0, optoWref_ = 1.0, optoDose_ = 0.0, optoLin_ = 0.0, optoTa_ = 1.0;
+    double optoLevel_ = 0.0, optoHist_ = 0.0, optoCreep_ = 0.0;
+    bool optoMax_ = false, optoExt_ = false, optoHistMid_ = false;
+    double releaseScale_ = 1.0;
+    float releaseLinStep_ = 0.0f;
+""" + (f"    float attackKnobMs_ = {_f(top.attack_ms)};\n    float attackRefMs_ = {_f(top.attack_ms)};\n"
+       "    float attackScale_ = 1.0f;\n")
+        attack_set = ("attackKnobMs_ = std::max(0.01f, v); "
+                      "parameters_.attackMs = attackKnobMs_ * attackScale_; ")
+        ext_channel = "        double opto[4] = {};\n"
+        ext_update = "        updateOptoCoefficients();\n"
+        ext_gain_pre = ("        if (optoMode_)\n        {\n"
+                        "            c.grDb = (float)optoStep(c.opto, (double)target);\n"
+                        "            return;\n        }\n")
+        ext_program = ("                if (parameters_.releaseMode == 1 && parameters_.releaseTauCount > 0)\n"
+                       "                    coeff = programReleaseCoeff(c.grDb);\n")
+        ext_lin = ("\n                if (releaseLinStep_ > 0.0f)\n                {\n"
+                   "                    c.grDb -= releaseLinStep_;\n"
+                   "                    if (c.grDb < target)\n                        c.grDb = target;\n"
+                   "                }")
+        ext_channel_reset = "            for (auto& y : opto)\n                y = 0.0;\n"
     table_vals = [float(v) for v in p.output_table[:129]] if p.output_table else [0.0, 1.0]
     table = ", ".join(_f(v) for v in table_vals)
 
-    return f"""// Generated by CompLens. Do not edit by hand; regenerate from model.json.
+    text = f"""// Generated by CompLens. Do not edit by hand; regenerate from model.json.
 // Portable C++17 compressor core. No JUCE dependency.
 #pragma once
 
@@ -165,14 +605,14 @@ struct BiquadSettings
     float gainDb;
 }};
 
-struct Parameters
+{ext_struct}struct Parameters
 {{
     int topology = {0 if p.topology == "feedforward" else 1}; // 0 FF, 1 FB
     int detector = {0 if p.detector == "peak" else 1};       // 0 peak, 1 RMS
     int stereoLink = {0 if p.stereo_link == "max" else (1 if p.stereo_link == "mean" else 2)};
-    int releaseMode = {0 if p.release_mode == "single" else (1 if p.release_mode == "program" else (2 if p.release_mode == "dual" else 3))};
-    int releaseDual = {1 if p.release_mode == "dual" and p.release_fast_ms > 0 and p.release_slow_ms > 0 else 0};
-    int releaseAuto = {1 if p.release_mode == "auto" and p.release_fast_ms > 0 and p.release_slow_ms > 0 else 0};
+    int releaseMode = {_MODE_ID.get(top.release_mode, 3)};
+    int releaseDual = {1 if top.release_mode == "dual" and top.release_fast_ms > 0 and top.release_slow_ms > 0 else 0};
+    int releaseAuto = {1 if top.release_mode == "auto" and top.release_fast_ms > 0 and top.release_slow_ms > 0 else 0};
     int outputStage = {0 if p.output_stage == "none" else (1 if p.output_stage == "tanh" else (2 if p.output_stage == "clip" else 3))};
 
     float thresholdDb = {_f(p.threshold_db)};
@@ -180,22 +620,22 @@ struct Parameters
     float ratioRef = {_f(p.ratio_ref if p.ratio_ref > 1.001 else p.ratio)};
     float kneeDb = {_f(p.knee_db)};
     float kneeRef = {_f(p.knee_ref if p.knee_ref > 0.01 else p.knee_db)};
-    float attackMs = {_f(p.attack_ms)};
-    float releaseMs = {_f(p.release_ms)};
-    float releaseFastMs = {_f(p.release_fast_ms)};
-    float releaseSlowMs = {_f(p.release_slow_ms)};
-    float releaseFastFraction = {_f(p.release_fast_fraction)};
-    float releaseMemoryMs = {_f(p.release_memory_ms)};
-    float releaseAutoDepth = {_f(p.release_auto_depth)};
-    float releaseAutoCurve = {_f(p.release_auto_curve)};
+    float attackMs = {_f(top.attack_ms)};
+    float releaseMs = {_f(top.release_ms)};
+    float releaseFastMs = {_f(top.release_fast_ms)};
+    float releaseSlowMs = {_f(top.release_slow_ms)};
+    float releaseFastFraction = {_f(top.release_fast_fraction)};
+    float releaseMemoryMs = {_f(top.release_memory_ms)};
+    float releaseAutoDepth = {_f(top.release_auto_depth)};
+    float releaseAutoCurve = {_f(top.release_auto_curve)};
     float makeupDb = {_f(p.makeup_db)};
     float outputGainDb = {_f(p.output_gain_db)};
     float autoMakeup = {_f(p.auto_makeup)};
     float mix = {_f(p.mix)};
     float rmsWindowMs = {_f(p.rms_window_ms)};
     float detectorReleaseMs = {_f(p.detector_release_ms)};
-    float holdMs = {_f(p.hold_ms)};
-    float releaseProgram = {_f(_release_program(p))};
+    float holdMs = {_f(top.hold_ms)};
+    float releaseProgram = {_f(0.0 if info is not None else _release_program(p))};
     float hysteresisDb = {_f(p.hysteresis_db)};
     float outputDrive = {_f(p.output_drive)};
     float clipLevel = {_f(p.clip_level)};
@@ -211,9 +651,9 @@ struct Parameters
     CurvePoint curve[64] = {{ {', '.join('{ ' + _f(x) + ', ' + _f(y) + ' }' for x, y in curve)} }};
 
     int releaseTauCount = {min(release_count, 16)};
-    CurvePoint releaseTaus[16] = {{ {', '.join('{ ' + _f(float(x)) + ', ' + _f(float(y)) + ' }' for x, y in p.release_taus_ms[:16]) if release_count else '{ 0.0f, ' + _f(p.release_ms) + ' }'} }};
+    CurvePoint releaseTaus[16] = {{ {', '.join('{ ' + _f(float(x)) + ', ' + _f(float(y)) + ' }' for x, y in top.release_taus_ms[:16]) if release_count else '{ 0.0f, ' + _f(top.release_ms) + ' }'} }};
 
-    int outputTableCount = {len(table_vals) if p.output_stage == "table" else 0};
+{ext_params}    int outputTableCount = {len(table_vals) if p.output_stage == "table" else 0};
     float outputTableRange = {_f(p.output_table_range)};
     float outputTable[129] = {{ {table} }};
 }};
@@ -248,11 +688,11 @@ public:
 
     const Parameters& getParameters() const {{ return parameters_; }}
     float getGainReductionDb() const {{ return lastGainReductionDb_; }}
-
+{ext_public}
     void setThresholdDb(float v) {{ parameters_.thresholdDb = v; }}
     void setRatio(float v) {{ parameters_.ratio = std::max(1.0f, v); }}
     void setKneeDb(float v) {{ parameters_.kneeDb = std::max(0.0f, v); }}
-    void setAttackMs(float v) {{ parameters_.attackMs = std::max(0.01f, v); updateCoefficients(); }}
+    void setAttackMs(float v) {{ {attack_set}updateCoefficients(); }}
     void setReleaseMs(float v)
     {{
         const float newValue = std::max(0.1f, v);
@@ -393,16 +833,16 @@ private:
         float feedback = 0.0f;
         float prevLevelDb = -120.0f;
         int direction = 0;
-        void reset()
+{ext_channel}        void reset()
         {{
             for (auto& f : filters) f.reset();
             rms = peak = grDb = grFast = grSlow = memory = hold = feedback = 0.0f;
             prevLevelDb = -120.0f;
             direction = 0;
-        }}
+{ext_channel_reset}        }}
     }};
 
-    static float dbToGain(float db) {{ return std::pow(10.0f, db * 0.05f); }}
+{ext_private}    static float dbToGain(float db) {{ return std::pow(10.0f, db * 0.05f); }}
     static float gainToDb(float g) {{ return 20.0f * std::log10(std::max(g, 1.0e-9f)); }}
     static float smoothCoeff(float ms, double sr)
     {{
@@ -427,7 +867,7 @@ private:
         inputGain_ = dbToGain(parameters_.inputGainDb);
         makeup_ = dbToGain(parameters_.makeupDb + parameters_.outputGainDb);
         holdSamples_ = parameters_.holdMs * 0.001f * (float)sampleRate_;
-        for (int c = 0; c < MaxChannels; ++c)
+{ext_update}        for (int c = 0; c < MaxChannels; ++c)
         {{
             for (int f = 0; f < 2; ++f)
                 setBiquad(channel_[c].filters[f], parameters_.sidechainFilters[f],
@@ -564,7 +1004,7 @@ private:
     void processGain(float target, int ch, bool /*unused*/)
     {{
         auto& c = channel_[ch];
-        const float total = c.grFast + c.grSlow;
+{ext_gain_pre}        const float total = c.grFast + c.grSlow;
         if (releaseAuto_)
         {{
             if (target > c.grDb)
@@ -634,7 +1074,7 @@ private:
                     const float tau = parameters_.releaseMs * (1.0f + releaseProgram_ * std::min(c.grDb / 12.0f, 3.0f));
                     coeff = std::exp(-1.0f / std::max(tau * 0.001f * (float)sampleRate_, 1.0f));
                 }}
-                c.grDb = coeff * c.grDb + (1.0f - coeff) * target;
+{ext_program}                c.grDb = coeff * c.grDb + (1.0f - coeff) * target;{ext_lin}
             }}
         }}
     }}
@@ -680,10 +1120,11 @@ private:
     float makeup_ = 1.0f;
     float holdSamples_ = 0.0f;
     float lastGainReductionDb_ = 0.0f;
-    ChannelState channel_[MaxChannels];
+{ext_members}    ChannelState channel_[MaxChannels];
 }};
 }} // namespace complens
 """
+    return _ext_precision_cpp(text) if info is not None else text
 
 
 def _snex_target_body(use_curve: bool) -> str:
@@ -718,10 +1159,290 @@ _SNEX_FIELD = {
     "stereo_link": "stereoLink",
     "output_drive": "outputDrive",
     "input_gain_db": "inputGainDb",
+    "release_behaviour": "releaseBehaviour",
 }
 
 
-def _snex_set_parameter(specs: list[ParamSpec]) -> str:
+# ---------------------------------------------------------------------------
+# release behaviours / opto in the generated SNEX header
+# ---------------------------------------------------------------------------
+
+_LN10 = 2.302585092994046
+
+
+def _snex_apply_lines(r: CompressorParams) -> list[str]:
+    """Assignments that make the SNEX members describe the single-behaviour model ``r``."""
+    k = len(r.opto_weights) if r.release_mode == "opto" else 0
+    both = r.release_fast_ms > 0 and r.release_slow_ms > 0
+    flags = (int(r.opto_dose_k > 0) | (int(r.opto_hist_k > 0) << 1) | (int(bool(r.opto_hist_mid)) << 2)
+             | (int(r.opto_creep > 0) << 3) | (int(r.opto_level_k > 0) << 4) | (int(r.opto_lin_db_s > 0) << 5))
+    if r.release_mode == "opto":
+        form = 4 if r.opto_combine == "max" else 3
+    elif r.release_mode == "dual" and both:
+        form = 1
+    elif r.release_mode == "auto" and both:
+        form = 2
+    else:
+        form = 0
+    w = [float(v) for v in r.opto_weights][:MAX_OPTO_BRANCHES] if k else []
+    ch = ([float(r.attack_ms)] + [float(v) for v in r.opto_charge_ms[1:]])[:MAX_OPTO_BRANCHES] if k else []
+    rl = [float(v) for v in r.opto_release_ms][:MAX_OPTO_BRANCHES] if k else []
+    pad = lambda v: v + [0.0] * (MAX_OPTO_BRANCHES - len(v))
+    lines = [
+        f"attackScale = {_f(r.attack_ms)} / attackRef;", "attackMs = attackKnob * attackScale;",
+        f"releaseMs = {_f(r.release_ms)};",
+        f"releaseMsRef = {_f(r.release_ms)};", f"releaseFastMs = {_f(r.release_fast_ms)};",
+        f"releaseSlowMs = {_f(r.release_slow_ms)};", f"releaseFastFraction = {_f(r.release_fast_fraction)};",
+        f"releaseMemoryMs = {_f(r.release_memory_ms if r.release_memory_ms > 0 else 1000.0)};",
+        f"releaseAutoDepth = {_f(r.release_auto_depth)};", f"releaseAutoCurve = {_f(r.release_auto_curve)};",
+        f"holdMs = {_f(r.hold_ms)};", f"releaseLinDbS = {_f(max(0.0, r.release_lin_db_s))};",
+        f"releaseDual = {'1.0f' if form == 1 else '0.0f'};", f"releaseAuto = {'1.0f' if form == 2 else '0.0f'};",
+        f"programMode = {'1.0f' if (r.release_mode == 'program' and r.release_taus_ms) else '0.0f'};",
+        f"optoMode = {'1.0f' if k else '0.0f'};", f"behForm = {form};", f"behStruct = {k * 64 + flags};",
+        f"oK = {k};", f"oMax = {'1.0' if r.opto_combine == 'max' else '0.0'};",
+        f"oDose = {_d(r.opto_dose_k)};", f"oLevel = {_d(r.opto_level_k)};", f"oHist = {_d(r.opto_hist_k)};",
+        f"oHistMid = {'1.0' if r.opto_hist_mid else '0.0'};", f"oCreep = {_d(r.opto_creep)};",
+        f"oLinDbS = {_d(max(0.0, r.opto_lin_db_s))};",
+    ]
+    for i in range(MAX_OPTO_BRANCHES):
+        lines.append(f"oW{i} = {_d(pad(w)[i])};")
+        lines.append(f"oCharge{i} = {_d(pad(ch)[i])};")
+        lines.append(f"oRelease{i} = {_d(pad(rl)[i])};")
+    return lines
+
+
+def _snex_ext_members(top: CompressorParams) -> str:
+    out = ["\t// release behaviours (generated): the active behaviour's constants"]
+    decl = {"float": ["attackMs_skip"]}
+    for ln in _snex_apply_lines(top):
+        name, val = ln[:-1].split(" = ", 1)
+        if name in ("attackMs", "attackScale", "releaseMs", "releaseFastMs", "releaseSlowMs", "releaseFastFraction",
+                    "releaseMemoryMs", "releaseAutoDepth", "releaseAutoCurve", "releaseDual", "releaseAuto"):
+            continue          # already declared by the common members (same initial values)
+        typ = "int" if name in ("behForm", "behStruct", "oK") else (
+            "double" if name.startswith("o") and name not in ("optoMode",) else "float")
+        out.append(f"\t{typ} {name} = {val};")
+    del decl
+    out += [f"\tfloat attackKnob = {_f(top.attack_ms)};", f"\tfloat attackRef = {_f(top.attack_ms)};",
+            "\tfloat attackScale = 1.0f;",
+            "\tint releaseBehaviour = 0;", "\tfloat holdSamples = 0.0f;", "\tfloat releaseLinStep = 0.0f;",
+            "\tdouble relScale = 1.0;", "\tdouble oAc0 = 0.0; double oAc1 = 0.0; double oAc2 = 0.0; double oAc3 = 0.0;",
+            "\tdouble oAr0 = 0.0; double oAr1 = 0.0; double oAr2 = 0.0; double oAr3 = 0.0;",
+            "\tdouble oTr0 = 1.0; double oWref = 1.0; double oTa = 1.0; double oLin = 0.0;",
+            "\tfloat hold0 = 0.0f; float hold1 = 0.0f;"]
+    for s in (0, 1):
+        out.append("\t" + " ".join(f"double oy{s}_{i} = 0.0;" for i in range(MAX_OPTO_BRANCHES)))
+    return "\n".join(out) + "\n"
+
+
+def _snex_opto_step(s: int) -> str:
+    last = ("(oK > 3 ? oy{s}_3 : (oK > 2 ? oy{s}_2 : (oK > 1 ? oy{s}_1 : oy{s}_0)))").format(s=s)
+    L = [f"\tdouble optoStep{s}(double tgt)", "\t{",
+         f"\t\tdouble yl = {last};",
+         "\t\tdouble ar0 = oDose > 0.0 ? 1.0 - Math.exp(-1.0 / (oTr0 * (1.0 + oDose * yl / oWref))) : oAr0;",
+         "\t\tdouble hf = oHist > 0.0 ? 1.0 + oHist * (yl / oWref) : 1.0;",
+         "\t\tdouble total = 0.0;"]
+    for i in range(MAX_OPTO_BRANCHES):
+        y = f"oy{s}_{i}"
+        L += [f"\t\tif (oK > {i})", "\t\t{",
+              f"\t\t\tdouble t = oW{i} * tgt;",
+              f"\t\t\tif (oK - 1 == {i} && oCreep > 0.0) t = t * (1.0 + oCreep);",
+              f"\t\t\tdouble yi = {y};",
+              "\t\t\tif (t > yi)", "\t\t\t{",
+              f"\t\t\t\tdouble a = oAc{i};"]
+        if i == 0:
+            L += ["\t\t\t\tdouble f = hf;",
+                  "\t\t\t\tif (oLevel > 0.0) f = f * (1.0 + oLevel * (t - yi) / 10.0);",
+                  "\t\t\t\tif (f != 1.0) a = 1.0 - Math.exp(-f / oTa);"]
+        else:
+            L += [f"\t\t\t\tif (oHistMid > 0.5 && oK - 1 > {i} && hf != 1.0)",
+                  f"\t\t\t\t\ta = 1.0 - Math.exp(Math.log10(1.0 - oAc{i}) * {_LN10} * hf);"]
+        L += ["\t\t\t\tyi = yi + (t - yi) * a;", "\t\t\t}", "\t\t\telse", "\t\t\t{",
+              f"\t\t\t\tyi = yi + (t - yi) * {'ar0' if i == 0 else f'oAr{i}'};",
+              f"\t\t\t\tif (oLin > 0.0 && oK - 1 == {i}) yi = Math.max(yi - oLin, t);",
+              "\t\t\t}", f"\t\t\t{y} = yi;",
+              "\t\t\ttotal = oMax > 0.5 ? Math.max(total, yi) : total + yi;", "\t\t}"]
+    L += ["\t\treturn total;", "\t}", ""]
+    return "\n".join(L)
+
+
+def _snex_release_step(s: int) -> str:
+    g, gf, gs, m, h = f"gr{s}", f"grFast{s}", f"grSlow{s}", f"mem{s}", f"hold{s}"
+    return f"""\tfloat releaseStep{s}(float t)
+\t{{
+\t\tif (optoMode > 0.5f) return (float)optoStep{s}((double)t);
+\t\tif (releaseAuto > 0.5f)
+\t\t{{
+\t\t\tif (t > {g}) {{ {gf} = attackCoeff * {gf} + (1.0f - attackCoeff) * t; {gs} = attackCoeff * {gs} + (1.0f - attackCoeff) * t; {h} = holdSamples; }}
+\t\t\telse if ({h} > 0.0f) {{ {h} = {h} - 1.0f; }}
+\t\t\telse {{ {gf} = releaseFastCoeff * {gf} + (1.0f - releaseFastCoeff) * t; {gs} = releaseSlowCoeff * {gs} + (1.0f - releaseSlowCoeff) * t; }}
+\t\t\tif ({g} >= {m}) {m} = {g}; else {m} = releaseMemoryCoeff * {m} + (1.0f - releaseMemoryCoeff) * {g};
+\t\t\tfloat w = Math.min(Math.max(releaseAutoDepth * Math.pow(Math.min(Math.max({m}, 0.0f), 24.0f) / 12.0f, releaseAutoCurve), 0.0f), 1.0f);
+\t\t\treturn (1.0f - w) * {gf} + w * {gs};
+\t\t}}
+\t\tif (releaseDual > 0.5f)
+\t\t{{
+\t\t\tfloat fr = releaseFastFraction;
+\t\t\tif (t > {g}) {{ {gf} = attackCoeff * {gf} + (1.0f - attackCoeff) * (t * fr); {gs} = attackCoeff * {gs} + (1.0f - attackCoeff) * (t * (1.0f - fr)); {h} = holdSamples; }}
+\t\t\telse if ({h} > 0.0f) {{ {h} = {h} - 1.0f; }}
+\t\t\telse {{ {gf} = releaseFastCoeff * {gf} + (1.0f - releaseFastCoeff) * (t * fr); {gs} = releaseSlowCoeff * {gs} + (1.0f - releaseSlowCoeff) * (t * (1.0f - fr)); }}
+\t\t\treturn {gf} + {gs};
+\t\t}}
+\t\tif (t > {g}) {{ {h} = holdSamples; return attackCoeff * {g} + (1.0f - attackCoeff) * t; }}
+\t\tif ({h} > 0.0f) {{ {h} = {h} - 1.0f; return {g}; }}
+\t\tfloat rc = releaseCoeffFor({g});
+\t\tfloat v = rc * {g} + (1.0f - rc) * t;
+\t\tif (releaseLinStep > 0.0f) {{ v = v - releaseLinStep; if (v < t) v = t; }}
+\t\treturn v;
+\t}}
+
+"""
+
+
+def _snex_map_state(s: int) -> str:
+    return f"""\tvoid mapState{s}(int oldForm, int oldStruct)
+\t{{
+\t\tdouble g = (double)gr{s};
+\t\tdouble p0 = oy{s}_0; double p1 = oy{s}_1; double p2 = oy{s}_2; double p3 = oy{s}_3;
+\t\thold{s} = 0.0f; grFast{s} = 0.0f; grSlow{s} = 0.0f; mem{s} = 0.0f;
+\t\toy{s}_0 = 0.0; oy{s}_1 = 0.0; oy{s}_2 = 0.0; oy{s}_3 = 0.0;
+\t\tif (behForm == 1)
+\t\t{{
+\t\t\tdouble f = Math.min(Math.max((double)releaseFastFraction, 0.0), 1.0);
+\t\t\tgrFast{s} = (float)(g * f); grSlow{s} = (float)(g * (1.0 - f));
+\t\t}}
+\t\telse if (behForm == 2)
+\t\t{{
+\t\t\tgrFast{s} = (float)g; grSlow{s} = (float)g; mem{s} = (float)g;
+\t\t}}
+\t\telse if (behForm >= 3)
+\t\t{{
+\t\t\tbool useMax = behForm == 4;
+\t\t\tbool done = false;
+\t\t\tif (oldForm >= 3 && oldStruct == behStruct)
+\t\t\t{{
+\t\t\t\tdouble cur = useMax ? Math.max(Math.max(p0, p1), Math.max(p2, p3)) : p0 + p1 + p2 + p3;
+\t\t\t\tif (cur > 0.000000000001)
+\t\t\t\t{{
+\t\t\t\t\tdouble k = g / cur;
+\t\t\t\t\toy{s}_0 = p0 * k; oy{s}_1 = p1 * k; oy{s}_2 = p2 * k; oy{s}_3 = p3 * k;
+\t\t\t\t\tdone = true;
+\t\t\t\t}}
+\t\t\t}}
+\t\t\tif (!done)
+\t\t\t{{
+\t\t\t\tdouble w1 = oK > 1 ? oW1 : 0.0; double w2 = oK > 2 ? oW2 : 0.0; double w3 = oK > 3 ? oW3 : 0.0;
+\t\t\t\tdouble ref = useMax ? Math.max(Math.max(oW0, w1), Math.max(w2, w3)) : oW0 + w1 + w2 + w3;
+\t\t\t\tif (ref > 0.000000000001)
+\t\t\t\t{{
+\t\t\t\t\toy{s}_0 = g * oW0 / ref; oy{s}_1 = g * w1 / ref; oy{s}_2 = g * w2 / ref; oy{s}_3 = g * w3 / ref;
+\t\t\t\t}}
+\t\t\t\telse
+\t\t\t\t{{
+\t\t\t\t\tdouble v = useMax ? g : g / (double)oK;
+\t\t\t\t\toy{s}_0 = v; oy{s}_1 = oK > 1 ? v : 0.0; oy{s}_2 = oK > 2 ? v : 0.0; oy{s}_3 = oK > 3 ? v : 0.0;
+\t\t\t\t}}
+\t\t\t}}
+\t\t}}
+\t}}
+
+"""
+
+
+def _snex_ext_methods(info: dict[str, Any]) -> str:
+    beh = info["beh"]
+    out = []
+    out.append("\t// ---- release behaviours: " + ", ".join(
+        f"{i} = {lab}" for i, lab in enumerate(info["labels"])) + " ----")
+    apply = ["\tvoid applyBehaviour(int idx)", "\t{"]
+    for i, (_, _, r) in enumerate(beh):
+        apply.append(f"\t\t{'if' if i == 0 else 'else if'} (idx == {i})")
+        apply.append("\t\t{")
+        apply += ["\t\t\t" + ln for ln in _snex_apply_lines(r)]
+        apply.append("\t\t}")
+    apply += ["\t}", ""]
+    out.append("\n".join(apply))
+    # coefficients of the opto branches and the other release extras
+    out.append("""\tvoid updateOptoCoeffs()
+\t{
+\t\tholdSamples = Math.max(0.0f, holdMs * 0.001f * (float)sr);
+\t\trelScale = (double)Math.max(releaseMs, 0.1f) / (double)Math.max(releaseMsRef, 0.1f);
+\t\treleaseLinStep = releaseLinDbS > 0.0f ? (float)((double)releaseLinDbS / (sr * relScale)) : 0.0f;
+\t\tif (optoMode < 0.5f) return;
+\t\tdouble atk = (double)attackMs;
+\t\toAc0 = 1.0 - Math.exp(-1.0 / Math.max(atk * 0.001 * sr, 1.0));
+\t\toAc1 = 1.0 - Math.exp(-1.0 / Math.max(oCharge1 * 0.001 * sr, 1.0));
+\t\toAc2 = 1.0 - Math.exp(-1.0 / Math.max(oCharge2 * 0.001 * sr, 1.0));
+\t\toAc3 = 1.0 - Math.exp(-1.0 / Math.max(oCharge3 * 0.001 * sr, 1.0));
+\t\toAr0 = 1.0 - Math.exp(-1.0 / Math.max(oRelease0 * relScale * 0.001 * sr, 1.0));
+\t\toAr1 = 1.0 - Math.exp(-1.0 / Math.max(oRelease1 * relScale * 0.001 * sr, 1.0));
+\t\toAr2 = 1.0 - Math.exp(-1.0 / Math.max(oRelease2 * relScale * 0.001 * sr, 1.0));
+\t\toAr3 = 1.0 - Math.exp(-1.0 / Math.max(oRelease3 * relScale * 0.001 * sr, 1.0));
+\t\toTr0 = Math.max(oRelease0 * relScale * 0.001 * sr, 1.0);
+\t\tdouble wl = oK > 3 ? oW3 : (oK > 2 ? oW2 : (oK > 1 ? oW1 : oW0));
+\t\toWref = Math.max(wl * 10.0, 0.000001);
+\t\toTa = Math.max(atk * 0.001 * sr, 1.0);
+\t\toLin = oLinDbS > 0.0 ? oLinDbS / (sr * relScale) : 0.0;
+\t}
+
+""")
+    # program release: tau table per behaviour
+    prog = ["\tfloat programTau(float gr)", "\t{"]
+    for i, (_, _, r) in enumerate(beh):
+        taus = (sorted((float(a), float(b)) for a, b in r.release_taus_ms)[:16]
+                if r.release_mode == "program" else [])
+        if not taus:
+            continue
+        prog.append(f"\t\tif (releaseBehaviour == {i})")
+        prog.append("\t\t{")
+        prog.append(f"\t\t\tif (gr <= {_f(taus[0][0])}) return {_f(taus[0][1])};")
+        for (x0, y0), (x1, y1) in zip(taus, taus[1:]):
+            slope = (y1 - y0) / max(x1 - x0, 1e-9)
+            prog.append(f"\t\t\tif (gr <= {_f(x1)}) return {_f(y0)} + (gr - {_f(x0)}) * {_f(slope)};")
+        prog.append(f"\t\t\treturn {_f(taus[-1][1])};")
+        prog.append("\t\t}")
+    prog += ["\t\treturn releaseMs;", "\t}", ""]
+    out.append("\n".join(prog))
+    out.append("""\tfloat releaseCoeffFor(float gr)
+\t{
+\t\tif (programMode < 0.5f) return releaseCoeff;
+\t\tdouble tau = (double)programTau(gr) * relScale;
+\t\treturn Math.exp(-1.0f / Math.max((float)tau * 0.001f * (float)sr, 1.0f));
+\t}
+
+""")
+    out.append(_snex_opto_step(0))
+    out.append(_snex_opto_step(1))
+    out.append(_snex_release_step(0))
+    out.append(_snex_release_step(1))
+    out.append(_snex_map_state(0))
+    out.append(_snex_map_state(1))
+    n = len(beh)
+    out.append(f"""\t// Switches the release behaviour (index in display order, measured first). The new
+\t// behaviour's state is initialised from the current GR so its output GR equals the current GR
+\t// (no gain step): single / program / lin gr = g; dual fast = g * f, slow = g * (1 - f); legacy
+\t// auto fast = slow = memory = g; opto sum / max carry the branch states (rescaled to g) when the
+\t// old behaviour is opto with the same variant structure, else y_i = g * w_i / sum(w) (sum) or
+\t// g * w_i / max(w) (max).
+\tvoid setReleaseBehaviour(int idx)
+\t{{
+\t\tif (idx < 0) idx = 0;
+\t\tif (idx > {n - 1}) idx = {n - 1};
+\t\tif (idx == releaseBehaviour) return;
+\t\tint oldForm = behForm;
+\t\tint oldStruct = behStruct;
+\t\treleaseBehaviour = idx;
+\t\tapplyBehaviour(idx);
+\t\tupdateCoeffs();
+\t\tmapState0(oldForm, oldStruct);
+\t\tmapState1(oldForm, oldStruct);
+\t}}
+
+""")
+    return "\n".join(out)
+
+
+def _snex_set_parameter(specs: list[ParamSpec], ext: bool = False) -> str:
     lines = ["\ttemplate <int P> void setParameter(double v)", "\t{"]
     for i, spec in enumerate(specs):
         var = _SNEX_FIELD.get(spec.field)
@@ -730,6 +1451,10 @@ def _snex_set_parameter(specs: list[ParamSpec]) -> str:
         update = spec.field in ("attack_ms", "release_ms", "sc_hpf_hz", "sc_lpf_hz", "input_gain_db")
         if spec.field == "release_ms":
             stmt = "setReleaseTime((float)v);"
+        elif spec.field == "release_behaviour":
+            stmt = "setReleaseBehaviour((int)(v + 0.5));"
+        elif spec.field == "attack_ms" and ext:
+            stmt = "attackKnob = (float)v; attackMs = attackKnob * attackScale; updateCoeffs();"
         else:
             stmt = f"{var} = (float)v;"
             if update:
@@ -740,14 +1465,66 @@ def _snex_set_parameter(specs: list[ParamSpec]) -> str:
     return "\n".join(lines)
 
 
+_SNEX_RELEASE_PLAIN = """\t\tif (releaseAuto > 0.5f)
+\t\t{
+\t\t\tif (t0 > gr0) { grFast0 = attackCoeff * grFast0 + (1.0f - attackCoeff) * t0; grSlow0 = attackCoeff * grSlow0 + (1.0f - attackCoeff) * t0; }
+\t\t\telse { grFast0 = releaseFastCoeff * grFast0 + (1.0f - releaseFastCoeff) * t0; grSlow0 = releaseSlowCoeff * grSlow0 + (1.0f - releaseSlowCoeff) * t0; }
+\t\t\tif (gr0 >= mem0) mem0 = gr0; else mem0 = releaseMemoryCoeff * mem0 + (1.0f - releaseMemoryCoeff) * gr0;
+\t\t\tfloat w0 = Math.min(Math.max(releaseAutoDepth * Math.pow(Math.min(Math.max(mem0, 0.0f), 24.0f) / 12.0f, releaseAutoCurve), 0.0f), 1.0f);
+\t\t\tgr0 = (1.0f - w0) * grFast0 + w0 * grSlow0;
+\t\t\tif (t1 > gr1) { grFast1 = attackCoeff * grFast1 + (1.0f - attackCoeff) * t1; grSlow1 = attackCoeff * grSlow1 + (1.0f - attackCoeff) * t1; }
+\t\t\telse { grFast1 = releaseFastCoeff * grFast1 + (1.0f - releaseFastCoeff) * t1; grSlow1 = releaseSlowCoeff * grSlow1 + (1.0f - releaseSlowCoeff) * t1; }
+\t\t\tif (gr1 >= mem1) mem1 = gr1; else mem1 = releaseMemoryCoeff * mem1 + (1.0f - releaseMemoryCoeff) * gr1;
+\t\t\tfloat w1 = Math.min(Math.max(releaseAutoDepth * Math.pow(Math.min(Math.max(mem1, 0.0f), 24.0f) / 12.0f, releaseAutoCurve), 0.0f), 1.0f);
+\t\t\tgr1 = (1.0f - w1) * grFast1 + w1 * grSlow1;
+\t\t}
+\t\telse if (releaseDual > 0.5f)
+\t\t{
+\t\t\tfloat total0 = grFast0 + grSlow0;
+\t\t\tif (t0 > total0)
+\t\t\t{
+\t\t\t\tgrFast0 = attackCoeff * grFast0 + (1.0f - attackCoeff) * t0 * releaseFastFraction;
+\t\t\t\tgrSlow0 = attackCoeff * grSlow0 + (1.0f - attackCoeff) * t0 * (1.0f - releaseFastFraction);
+\t\t\t}
+\t\t\telse
+\t\t\t{
+\t\t\t\tgrFast0 = releaseFastCoeff * grFast0 + (1.0f - releaseFastCoeff) * t0 * releaseFastFraction;
+\t\t\t\tgrSlow0 = releaseSlowCoeff * grSlow0 + (1.0f - releaseSlowCoeff) * t0 * (1.0f - releaseFastFraction);
+\t\t\t}
+\t\t\tgr0 = grFast0 + grSlow0;
+\t\t\tfloat total1 = grFast1 + grSlow1;
+\t\t\tif (t1 > total1)
+\t\t\t{
+\t\t\t\tgrFast1 = attackCoeff * grFast1 + (1.0f - attackCoeff) * t1 * releaseFastFraction;
+\t\t\t\tgrSlow1 = attackCoeff * grSlow1 + (1.0f - attackCoeff) * t1 * (1.0f - releaseFastFraction);
+\t\t\t}
+\t\t\telse
+\t\t\t{
+\t\t\t\tgrFast1 = releaseFastCoeff * grFast1 + (1.0f - releaseFastCoeff) * t1 * releaseFastFraction;
+\t\t\t\tgrSlow1 = releaseSlowCoeff * grSlow1 + (1.0f - releaseSlowCoeff) * t1 * (1.0f - releaseFastFraction);
+\t\t\t}
+\t\t\tgr1 = grFast1 + grSlow1;
+\t\t}
+\t\telse
+\t\t{
+\t\t\tif (t0 > gr0) gr0 = attackCoeff * gr0 + (1.0f - attackCoeff) * t0;
+\t\t\telse { float rc = releaseCoeffFor(gr0); gr0 = rc * gr0 + (1.0f - rc) * t0; }
+\t\t\tif (t1 > gr1) gr1 = attackCoeff * gr1 + (1.0f - attackCoeff) * t1;
+\t\t\telse { float rc = releaseCoeffFor(gr1); gr1 = rc * gr1 + (1.0f - rc) * t1; }
+\t\t}
+"""
+
+
 def generate_snex_header(p: CompressorParams, parametric: bool = False,
                          profile: str = "clone") -> str:
     _refuse_unsupported(p)
+    info = _ext_info(p)
+    top = info["top"] if info else p       # release fields of the default behaviour
     curve = [] if parametric else _clean_curve(p.curve, 64)
     curve_fn = _curve_snex(curve, "\t\t")
     param_fn = _curve_snex([], "\t\t")
     use_curve = bool(curve) and not parametric
-    specs = get_profile(profile, p)
+    specs = release_profile(profile, p)
     filters = p.sidechain_filters[:2]
     f0 = filters[0] if len(filters) > 0 else {"kind": "highpass", "freq_hz": 20.0, "q": 0.707}
     f1 = filters[1] if len(filters) > 1 else {"kind": "highpass", "freq_hz": 20.0, "q": 0.707}
@@ -762,8 +1539,26 @@ def generate_snex_header(p: CompressorParams, parametric: bool = False,
         elif f.get("kind") == "lowpass":
             sc_lpf = float(f.get("freq_hz", 20000.0))
             sc_lpf_q = float(f.get("q", 0.707))
-    rel_prog = _release_program(p)
-    return f"""// Generated by CompLens. Place in DspNetworks/CodeLibrary/snex_node/.
+    rel_prog = 0.0 if info is not None else _release_program(p)
+    ext_members = ext_update = ext_reset = ext_methods = ""
+    release_block = _SNEX_RELEASE_PLAIN
+    release_coeff_fn = (
+        "\tfloat releaseCoeffFor(float gr)\n"
+        "\t{\n"
+        "\t\tif (releaseProgram < 0.001f) return releaseCoeff;\n"
+        "\t\tfloat tau = releaseMs * (1.0f + releaseProgram * Math.min(gr / 12.0f, 3.0f));\n"
+        "\t\treturn Math.exp(-1.0f / Math.max(tau * 0.001f * (float)sr, 1.0f));\n"
+        "\t}\n\n")
+    if info is not None:
+        ext_members = _snex_ext_members(top)
+        ext_update = "\t\tupdateOptoCoeffs();\n"
+        ext_reset = ("\t\thold0 = 0.0f;\n\t\thold1 = 0.0f;\n"
+                     "\t\toy0_0 = 0.0; oy0_1 = 0.0; oy0_2 = 0.0; oy0_3 = 0.0;\n"
+                     "\t\toy1_0 = 0.0; oy1_1 = 0.0; oy1_2 = 0.0; oy1_3 = 0.0;\n")
+        ext_methods = _snex_ext_methods(info)
+        release_coeff_fn = ""
+        release_block = ("\t\tgr0 = releaseStep0(t0);\n\t\tgr1 = releaseStep1(t1);\n")
+    text = f"""// Generated by CompLens. Place in DspNetworks/CodeLibrary/snex_node/.
 // Compiled by HISE's SNEX JIT / C++ exporter, so this is native code at run time.
 template <int NV> struct universal_compressor
 {{
@@ -775,16 +1570,16 @@ template <int NV> struct universal_compressor
 \tfloat ratioRef = {_f(p.ratio_ref if p.ratio_ref > 1.001 else p.ratio)};
 \tfloat knee = {_f(p.knee_db)};
 \tfloat kneeRef = {_f(p.knee_ref if p.knee_ref > 0.01 else p.knee_db)};
-\tfloat attackMs = {_f(p.attack_ms)};
-\tfloat releaseMs = {_f(p.release_ms)};
-\tfloat releaseFastMs = {_f(p.release_fast_ms)};
-\tfloat releaseSlowMs = {_f(p.release_slow_ms)};
-\tfloat releaseFastFraction = {_f(p.release_fast_fraction)};
-\tfloat releaseDual = {1.0 if p.release_mode == "dual" and p.release_fast_ms > 0 and p.release_slow_ms > 0 else 0.0};
-\tfloat releaseAuto = {1.0 if p.release_mode == "auto" and p.release_fast_ms > 0 and p.release_slow_ms > 0 else 0.0};
-\tfloat releaseMemoryMs = {_f(p.release_memory_ms if p.release_memory_ms > 0 else 1000.0)};
-\tfloat releaseAutoDepth = {_f(p.release_auto_depth)};
-\tfloat releaseAutoCurve = {_f(p.release_auto_curve)};
+\tfloat attackMs = {_f(top.attack_ms)};
+\tfloat releaseMs = {_f(top.release_ms)};
+\tfloat releaseFastMs = {_f(top.release_fast_ms)};
+\tfloat releaseSlowMs = {_f(top.release_slow_ms)};
+\tfloat releaseFastFraction = {_f(top.release_fast_fraction)};
+\tfloat releaseDual = {1.0 if top.release_mode == "dual" and top.release_fast_ms > 0 and top.release_slow_ms > 0 else 0.0};
+\tfloat releaseAuto = {1.0 if top.release_mode == "auto" and top.release_fast_ms > 0 and top.release_slow_ms > 0 else 0.0};
+\tfloat releaseMemoryMs = {_f(top.release_memory_ms if top.release_memory_ms > 0 else 1000.0)};
+\tfloat releaseAutoDepth = {_f(top.release_auto_depth)};
+\tfloat releaseAutoCurve = {_f(top.release_auto_curve)};
 \tfloat makeupDb = {_f(p.makeup_db)};
 \tfloat autoMakeup = {_f(p.auto_makeup)};
 \tfloat mix = {_f(p.mix)};
@@ -800,7 +1595,7 @@ template <int NV> struct universal_compressor
 \tfloat inputGain = {_f(10.0 ** (p.input_gain_db / 20.0))};
 \tfloat detectorReleaseMs = {_f(p.detector_release_ms)};
 \tfloat releaseProgram = {_f(rel_prog)};
-
+{ext_members}
 \tdouble sr = 44100.0;
 \tfloat attackCoeff = 0.99f;
 \tfloat releaseCoeff = 0.999f;
@@ -891,7 +1686,7 @@ template <int NV> struct universal_compressor
 \t\tinputGain = dbToGain(inputGainDb);
 \t\tsetHp(hp0, scHpf, scHpfQ); setHp(hp1, scHpf, scHpfQ);
 \t\tsetLp(lp0, scLpf, scLpfQ); setLp(lp1, scLpf, scLpfQ);
-\t}}
+{ext_update}\t}}
 
 \tvoid setReleaseTime(float v)
 \t{{
@@ -933,7 +1728,7 @@ template <int NV> struct universal_compressor
 \t\tmem1 = 0.0f;
 \t\tfb0 = 0.0f;
 \t\tfb1 = 0.0f;
-\t\thp0.reset(); hp1.reset(); lp0.reset(); lp1.reset();
+{ext_reset}\t\thp0.reset(); hp1.reset(); lp0.reset(); lp1.reset();
 \t}}
 
 \tfloat curveGr(float over)
@@ -949,14 +1744,7 @@ template <int NV> struct universal_compressor
 \t\tfloat over = gainToDb(level) - threshold;
 {_snex_target_body(use_curve)}\t}}
 
-\tfloat releaseCoeffFor(float gr)
-\t{{
-\t\tif (releaseProgram < 0.001f) return releaseCoeff;
-\t\tfloat tau = releaseMs * (1.0f + releaseProgram * Math.min(gr / 12.0f, 3.0f));
-\t\treturn Math.exp(-1.0f / Math.max(tau * 0.001f * (float)sr, 1.0f));
-\t}}
-
-\tfloat processDetector(float x, int ch)
+{release_coeff_fn}\tfloat processDetector(float x, int ch)
 \t{{
 \t\tfloat f = x;
 \t\tif (scHpf > 20.0f) f = ch == 0 ? hp0.process(f) : hp1.process(f);
@@ -989,54 +1777,7 @@ template <int NV> struct universal_compressor
 \t\tfloat t0 = target;
 \t\tfloat t1 = target;
 \t\tif (stereoLink > 1.5f) {{ t0 = targetGr(d0); t1 = targetGr(d1); }}
-\t\tif (releaseAuto > 0.5f)
-\t\t{{
-\t\t\tif (t0 > gr0) {{ grFast0 = attackCoeff * grFast0 + (1.0f - attackCoeff) * t0; grSlow0 = attackCoeff * grSlow0 + (1.0f - attackCoeff) * t0; }}
-\t\t\telse {{ grFast0 = releaseFastCoeff * grFast0 + (1.0f - releaseFastCoeff) * t0; grSlow0 = releaseSlowCoeff * grSlow0 + (1.0f - releaseSlowCoeff) * t0; }}
-\t\t\tif (gr0 >= mem0) mem0 = gr0; else mem0 = releaseMemoryCoeff * mem0 + (1.0f - releaseMemoryCoeff) * gr0;
-\t\t\tfloat w0 = Math.min(Math.max(releaseAutoDepth * Math.pow(Math.min(Math.max(mem0, 0.0f), 24.0f) / 12.0f, releaseAutoCurve), 0.0f), 1.0f);
-\t\t\tgr0 = (1.0f - w0) * grFast0 + w0 * grSlow0;
-\t\t\tif (t1 > gr1) {{ grFast1 = attackCoeff * grFast1 + (1.0f - attackCoeff) * t1; grSlow1 = attackCoeff * grSlow1 + (1.0f - attackCoeff) * t1; }}
-\t\t\telse {{ grFast1 = releaseFastCoeff * grFast1 + (1.0f - releaseFastCoeff) * t1; grSlow1 = releaseSlowCoeff * grSlow1 + (1.0f - releaseSlowCoeff) * t1; }}
-\t\t\tif (gr1 >= mem1) mem1 = gr1; else mem1 = releaseMemoryCoeff * mem1 + (1.0f - releaseMemoryCoeff) * gr1;
-\t\t\tfloat w1 = Math.min(Math.max(releaseAutoDepth * Math.pow(Math.min(Math.max(mem1, 0.0f), 24.0f) / 12.0f, releaseAutoCurve), 0.0f), 1.0f);
-\t\t\tgr1 = (1.0f - w1) * grFast1 + w1 * grSlow1;
-\t\t}}
-\t\telse if (releaseDual > 0.5f)
-\t\t{{
-\t\t\tfloat total0 = grFast0 + grSlow0;
-\t\t\tif (t0 > total0)
-\t\t\t{{
-\t\t\t\tgrFast0 = attackCoeff * grFast0 + (1.0f - attackCoeff) * t0 * releaseFastFraction;
-\t\t\t\tgrSlow0 = attackCoeff * grSlow0 + (1.0f - attackCoeff) * t0 * (1.0f - releaseFastFraction);
-\t\t\t}}
-\t\t\telse
-\t\t\t{{
-\t\t\t\tgrFast0 = releaseFastCoeff * grFast0 + (1.0f - releaseFastCoeff) * t0 * releaseFastFraction;
-\t\t\t\tgrSlow0 = releaseSlowCoeff * grSlow0 + (1.0f - releaseSlowCoeff) * t0 * (1.0f - releaseFastFraction);
-\t\t\t}}
-\t\t\tgr0 = grFast0 + grSlow0;
-\t\t\tfloat total1 = grFast1 + grSlow1;
-\t\t\tif (t1 > total1)
-\t\t\t{{
-\t\t\t\tgrFast1 = attackCoeff * grFast1 + (1.0f - attackCoeff) * t1 * releaseFastFraction;
-\t\t\t\tgrSlow1 = attackCoeff * grSlow1 + (1.0f - attackCoeff) * t1 * (1.0f - releaseFastFraction);
-\t\t\t}}
-\t\t\telse
-\t\t\t{{
-\t\t\t\tgrFast1 = releaseFastCoeff * grFast1 + (1.0f - releaseFastCoeff) * t1 * releaseFastFraction;
-\t\t\t\tgrSlow1 = releaseSlowCoeff * grSlow1 + (1.0f - releaseSlowCoeff) * t1 * (1.0f - releaseFastFraction);
-\t\t\t}}
-\t\t\tgr1 = grFast1 + grSlow1;
-\t\t}}
-\t\telse
-\t\t{{
-\t\t\tif (t0 > gr0) gr0 = attackCoeff * gr0 + (1.0f - attackCoeff) * t0;
-\t\t\telse {{ float rc = releaseCoeffFor(gr0); gr0 = rc * gr0 + (1.0f - rc) * t0; }}
-\t\t\tif (t1 > gr1) gr1 = attackCoeff * gr1 + (1.0f - attackCoeff) * t1;
-\t\t\telse {{ float rc = releaseCoeffFor(gr1); gr1 = rc * gr1 + (1.0f - rc) * t1; }}
-\t\t}}
-\t\tfloat gc0 = dbToGain(-gr0);
+{release_block}\t\tfloat gc0 = dbToGain(-gr0);
 \t\tfloat gc1 = dbToGain(-gr1);
 \t\tfloat g0 = dbToGain(-gr0 + makeupDb + autoMakeup * gr0);
 \t\tfloat g1 = dbToGain(-gr1 + makeupDb + autoMakeup * gr1);
@@ -1079,15 +1820,16 @@ template <int NV> struct universal_compressor
 \t\t}}
 \t}}
 
-{_snex_set_parameter(specs)}
+{ext_methods}{_snex_set_parameter(specs, info is not None)}
 }};
 """
+    return _ext_precision_snex(text) if info is not None else text
 
 
 def generate_network_xml(p: CompressorParams, node_name: str = "universal_compressor",
                          profile: str = "clone") -> str:
     _refuse_unsupported(p)
-    specs = get_profile(profile, p)
+    specs = release_profile(profile, p)
     # HISE requires the root container ID to match the network ID (and the
     # file name), but every child node ID must be unique. The SNEX node's
     # ClassId stays at node_name so the XML finds the struct.
@@ -1137,7 +1879,18 @@ def write_hise_export(p: CompressorParams, out_dir: str | Path,
     snex = out / "universal_compressor.h"
     xml = out / f"{node_name}.xml"
     readme = out / "README.txt"
-    specs = get_profile(profile, p)
+    specs = release_profile(profile, p)
+    info = _ext_info(p)
+    rel_lines = ""
+    if info is not None and len(info["beh"]) >= 2:
+        names = "\n".join(f"{i} {lab}" + ("" if "(inferred)" in lab else " (measured)") for i, lab in enumerate(info["labels"]))
+        rel_lines = (
+            "\nRelease behaviours\n"
+            "The Release parameter is a discrete selector (measured behaviours first, inferred\n"
+            "ones marked). Switching starts the new behaviour at the current gain reduction.\n"
+            "Default: " + info["labels"][info["default"]] + "\n" + names + "\n"
+            "In the scriptnode CompLens node (node.json) the same selector is called\n"
+            "Release Type (parameter 13); there Release stays the release time in ms.\n")
     param_lines = "\n".join(
         f"{i} {s.id} ({s.minimum:g}..{s.maximum:g}, default "
         f"{(0.0 if abs(s.default) < 1e-9 else s.default):g})"
@@ -1160,7 +1913,7 @@ SNEX path (recommended)
 Profile: {profile}
 Parameter order in the network XML must match setParameter<P> in the header:
 {param_lines}
-
+{rel_lines}
 Native C++ path
 Include UniversalCompressor.h, call prepare(sampleRate, channels), then
 processBlock(float* const* channels, int numChannels, int numSamples).
