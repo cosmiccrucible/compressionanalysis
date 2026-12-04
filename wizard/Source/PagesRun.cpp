@@ -712,6 +712,21 @@ ResultsPage::ResultsPage (AppContext& c) : WizardPage (c)
     bReport.onClick = [this] { if (reportFile().existsAsFile()) reportFile().startAsProcess(); };
     bOpen.setEnabled (false);
     bReport.setEnabled (false);
+
+    addAndMakeVisible (analogLabel);
+    addAndMakeVisible (cTol);
+    addAndMakeVisible (seedLabel);
+    addAndMakeVisible (bReroll);
+    for (int i = 1; i <= 10; ++i)
+        cTol.addItem (juce::String ((double) i * 0.5, 1) + " %", i);
+    cTol.setSelectedId (10, juce::dontSendNotification);
+    cTol.onChange = [this]
+    {
+        if (haveAnalog)
+            runAnalog ({ "--tolerance", juce::String ((double) cTol.getSelectedId() * 0.005, 3) });
+    };
+    bReroll.onClick = [this] { runAnalog ({ "--reroll" }); };
+    refreshAnalog();
 }
 
 void ResultsPage::Banner::paint (juce::Graphics& g)
@@ -763,6 +778,7 @@ void ResultsPage::runFinalize()
     running = true;
     bRun.setEnabled (false);
     bReport.setEnabled (false);
+    refreshAnalog();
     banner.set (Banner::Working, "Building the model...", "Waiting for the last analyses, then writing the model, the report and the DSP module.");
     status.setText ("Waiting for the analyses to finish...", juce::dontSendNotification);
     if (ctx.stateChanged)
@@ -777,6 +793,7 @@ void ResultsPage::runFinalize()
                      {
                          running = false;
                          bRun.setEnabled (true);
+                         ctx.project.reloadKeys ({ "analog_tolerance", "analog_seed" });   // finalize stored the seed
                          const auto summary = ctx.project.deliverablesDir().getChildFile ("summary.json");
                          const auto where = ctx.project.deliverablesDir().getFullPathName();
                          const bool haveReport = reportFile().existsAsFile();
@@ -815,12 +832,61 @@ void ResultsPage::runFinalize()
                          }
                          bOpen.setEnabled (ctx.project.deliverablesDir().isDirectory());
                          bReport.setEnabled (haveReport);
+                         refreshAnalog();
                          if (ctx.stateChanged)
                              ctx.stateChanged();
                      },
                      0,
                      [this] (const juce::String& line) { showProgress (line); });
     });
+}
+
+// A new tolerance or Re-roll: the engine re-applies the variant to the finalized model(s) and re-exports
+// them; nothing is analysed or fitted again.
+void ResultsPage::runAnalog (const juce::StringArray& extraArgs)
+{
+    if (running || analogRunning || ! haveAnalog || ! ctx.project.isOpen())
+        return;
+    if (extraArgs.size() == 2 && extraArgs[0] == "--tolerance")
+        ctx.project.set ("analog_tolerance", extraArgs[1].getDoubleValue());
+    analogRunning = true;
+    refreshAnalog();
+    status.setText ("Applying the analogue stereo variant and re-exporting the DSP module...", juce::dontSendNotification);
+    if (ctx.stateChanged)
+        ctx.stateChanged();
+    juce::StringArray args { "analog-stereo", "--project", ctx.project.dir().getFullPathName(), "--json" };
+    args.addArray (extraArgs);
+    ctx.fg.push (args, [this] (int code, const juce::StringArray&)
+                 {
+                     analogRunning = false;
+                     ctx.project.reloadKeys ({ "analog_tolerance", "analog_seed" });
+                     showSummary();
+                     refreshAnalog();
+                     status.setText (code == 0 ? "Analogue stereo updated: " + seedLabel.getText() + ". The model, report and DSP module were re-exported."
+                                               : "analog-stereo failed (exit " + juce::String (code) + "); see the log.",
+                                     juce::dontSendNotification);
+                     if (ctx.stateChanged)
+                         ctx.stateChanged();
+                 });
+}
+
+// The row follows summary.json: it needs a finalized model and is disabled while a command runs.
+void ResultsPage::refreshAnalog()
+{
+    juce::var a;
+    if (ctx.project.isOpen())
+        a = juce::JSON::parse (ctx.project.deliverablesDir().getChildFile ("summary.json"))["analog_summary"];
+    haveAnalog = a.isObject() && a.hasProperty ("seed") && (bool) a["has_offsets"];
+    if (haveAnalog)
+    {
+        cTol.setSelectedId (juce::jlimit (1, 10, juce::roundToInt ((double) a["tolerance"] * 200.0)), juce::dontSendNotification);
+        seedLabel.setText ("Seed " + juce::String ((juce::int64) a["seed"]), juce::dontSendNotification);
+    }
+    else
+        seedLabel.setText ("Seed -", juce::dontSendNotification);
+    const bool on = haveAnalog && ! running && ! analogRunning;
+    cTol.setEnabled (on);
+    bReroll.setEnabled (on);
 }
 
 // finalize prints "PROGRESS <stage> <fraction 0-1> <text>"; the latest one is the Working banner's detail.
@@ -896,6 +962,13 @@ void ResultsPage::resized()
     bOpen.setBounds (b.removeFromLeft (200));
     b.removeFromLeft (8);
     bRun.setBounds (b.removeFromLeft (110));
+    r.removeFromTop (6);
+    auto a = r.removeFromTop (28);
+    analogLabel.setBounds (a.removeFromLeft (120));
+    cTol.setBounds (a.removeFromLeft (90));
+    a.removeFromLeft (12);
+    seedLabel.setBounds (a.removeFromLeft (150));
+    bReroll.setBounds (a.removeFromLeft (90));
     r.removeFromTop (6);
     status.setBounds (r.removeFromTop (24));
     r.removeFromTop (4);

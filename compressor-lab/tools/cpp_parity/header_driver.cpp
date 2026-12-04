@@ -1,9 +1,10 @@
 // Render driver for a GENERATED C++ header (complens.export.generate_cpp_header).
 //
 // Compile with /I<dir containing UniversalCompressor.h>.
-// usage: header_driver <in.wav> <out.wav> <gr.f32> [switch=F:I,F:I,...]
+// usage: header_driver <in.wav> <out.wav> <gr.f32> [switch=F:I,F:I,...] [analog=V] [antoggle=F:V,...]
 // The audio is processed one sample per processBlock call so the per-sample GR can be read
-// (getGainReductionDb); a switch calls setReleaseBehaviour(I) before frame F.
+// (getGainReductionDb); a switch calls setReleaseBehaviour(I) before frame F. analog=V calls
+// setAnalogStereo(V) after prepare, antoggle=F:V calls it before frame F (the Analogue Stereo switch).
 #include "UniversalCompressor.h"
 
 #include <cstdint>
@@ -64,10 +65,25 @@ int main(int argc, char** argv)
     std::memcpy(in.data(), data, in.size() * 4);
 
     struct Sw { long frame; int index; };
-    std::vector<Sw> sw;
+    std::vector<Sw> sw, an;
+    int analogStart = -1;
     for (int a = 4; a < argc; ++a)
     {
         const std::string arg = argv[a];
+        if (arg.rfind("analog=", 0) == 0)
+            analogStart = std::atoi(arg.c_str() + 7);
+        if (arg.rfind("antoggle=", 0) == 0)
+        {
+            const char* s = arg.c_str() + 9;
+            while (*s)
+            {
+                char* end = nullptr;
+                const long fr = std::strtol(s, &end, 10);
+                const int val = static_cast<int>(std::strtol(end + 1, &end, 10));
+                an.push_back({ fr, val });
+                s = (*end == ',') ? end + 1 : end;
+            }
+        }
         if (arg.rfind("switch=", 0) == 0)
         {
             const char* s = arg.c_str() + 7;
@@ -84,10 +100,17 @@ int main(int argc, char** argv)
 
     complens::UniversalCompressor comp;
     comp.prepare(static_cast<double>(rate), channels);
+    if (analogStart >= 0)
+        comp.setAnalogStereo(analogStart);
     std::vector<float> gr(in.size()), out(in.size());
-    size_t next = 0;
+    size_t next = 0, nextAn = 0;
     for (long i = 0; i < frames; ++i)
     {
+        while (nextAn < an.size() && an[nextAn].frame <= i)
+        {
+            comp.setAnalogStereo(an[nextAn].index);
+            ++nextAn;
+        }
         while (next < sw.size() && sw[next].frame <= i)
         {
 #ifdef CPP_HAS_BEHAVIOURS

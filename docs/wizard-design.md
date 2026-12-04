@@ -504,3 +504,59 @@ The thresholds are provisional and are validated on LALA, UADx LA-3A, BUSTERse, 
 - Probe library version 3: `hysteresis`, `detector` and `stereo_link` probes.
 - Plan: `hyst` and `det` takes (optional, ticked by default) after the reference; `stereo` (optional) only for a stereo unit. The questionnaire gets `channels` (1 or 2). Plugins default from their bus layout. Hardware needs a second output / input pair on the Audio page; without it the take is not offered.
 - finalize: fit hysteresis, GR distortion (from dist_in / dist_out), the detector and the stereo link into the final model; report sections for each, with measured / not-measured labels.
+
+## Revision 9 - Analogue Stereo: component-tolerance L/R variant (user, 2026-12-04)
+
+**User request:** when the model is generated, also create a slightly different variant that simulates component tolerances, so L and R do not compress exactly the same. An "Analogue Stereo" switch in the DSP turns it on; off restores the single model. Tolerance up to 5 %, with a seed and a re-roll. The switch is off by default. A 5 % part tolerance does not translate to 5 % on every parameter: map it through the circuit.
+
+### Tolerance model (`complens/analog_stereo.py`)
+- **Input:** the part tolerance t (0 < t <= 0.05, wizard default 0.05), an integer seed, and the model (for its topology: opto or not).
+- **Part draws:** each "part" is an independent deviation p from a truncated normal, sigma t/2, clipped to +-t (numpy `default_rng(seed)`, `standard_normal`, in the fixed order of the table below; a draw outside +-2 sigma is clipped, not redrawn, so the stream is fixed). Each parameter's L-R difference D is the sum of its parts times the sensitivities in the table. Every draw is made for every model, also when a parameter is unused, so the same seed gives the same offsets on every model.
+- **Mirroring:** L gets +D/2 and R gets -D/2 (in dB for level terms, in log for scale terms: scale = exp(+-D/2)). The mean of L and R is the measured model, so the variant never moves the model away from what was measured.
+
+| # | Per-channel term | Circuit origin | D (difference L-R) | Worst case at t = 5 % |
+|---|---|---|---|---|
+| 1 | `threshold_db` offset (dB, added to the level in dB before the gain computer) | sidechain gain / threshold divider, two resistors | 8.686 * (p1 - p2) | +-0.87 dB (sigma about 0.31 dB) |
+| 2 | `gr_scale` (multiplies the GR in dB, i.e. the ratio / control-path gain and the gain-cell constant) | control-path divider, two resistors, plus the gain element: VCA constant spread 0.8 % (THAT 2180: 6.0-6.1 mV/dB), opto / FET / tube element m * t | ln: (p3 - p4) + e, e = 0.008 * u (u standard normal clipped to +-1, scaled by t / 0.05) for non-opto, e = 2 * p5 for opto | about +-11 % (non-opto), +-20 % (opto) |
+| 3 | `gain_db` offset (output level) | makeup / output stage gain resistors; a gain-G stage moves by (1 - 1/G) of the resistor error, G about 2 | 0.5 * 8.686 * (p6 - p7) | +-0.43 dB |
+| 4 | `attack_scale` (attack time constants) | timing R and C: tau = RC | ln: p8 + p9 (opto: 2 * (p8 + p9), the cell's own spread) | +-10 % (opto +-20 %) |
+| 5 | `release_scale` (release time constants) | timing R and C | ln: p10 + p11 (opto: 2 *) | +-10 % (opto +-20 %) |
+| 6 | `detector_scale` (RMS window, detector release) | detector RC | ln: p12 + p13 | +-10 % |
+| 7 | `gr_dist_scale` (multiplies k2 and k3) | gain-element symmetry / bias trim | ln: 4 * p14 | +-20 % |
+| 8 | `drive_scale` (output-stage drive) | output stage gain resistors | ln: 0.5 * (p15 - p16) | +-5 % |
+| 9 | `hyst_scale` (multiplies hysteresis_db) | element memory / bias | ln: 2 * p17 | +-10 % |
+
+Sources for the magnitudes (anecdotal where noted): RC timing tracks the R and C tolerances directly; THAT 2180 gain constant 6.0-6.1 mV/dB and the THAT note that a stereo RMS detector needs a trim; opto cells vary widely even within a batch and are matched in pairs for stereo (GroupDIY, Kenetek, Sound on Sound review of the RND Optofet). The opto doubling stands for a matched pair, not a random pair.
+
+### Model fields
+- `analog_stereo` (bool, default false): the switch default (the user wants it off).
+- `analog_tolerance` (float, 0 = no variant), `analog_seed` (int).
+- `analog_offsets`: `{"L": {...}, "R": {...}}` with the nine terms of the table (`threshold_db`, `gr_scale`, `gain_db`, `attack_scale`, `release_scale`, `detector_scale`, `gr_dist_scale`, `drive_scale`, `hyst_scale`), stored explicitly (made by `analog_stereo.make_offsets(model, tolerance, seed)`), so the C++ core and the exports need no random numbers. Empty = no variant.
+
+### DSP contract (Python model, C++ core, node, exports)
+- With the switch on and offsets present, channel c of a 2-channel stream uses its offsets; channel 0 is L, channel 1 is R. Mono streams and channels beyond 2 use no offsets.
+- **Where each term acts:**
+  - detector_scale: before the link, on that channel's detector (rms_window_ms, detector_release_ms).
+  - threshold_db: added to the per-channel level in dB after the link and the hysteresis, before the gain computer.
+  - attack_scale / release_scale: that channel's ballistics coefficients are built with every attack-type time scaled by attack_scale (attack_ms, opto_charge_ms) and every release-type time scaled by release_scale (release_ms, release_taus_ms tau values, release_fast_ms, release_slow_ms, release_memory_ms, hold_ms, opto_release_ms); linear rates (release_lin_db_s, opto_lin_db_s) are divided by release_scale. This applies to every release behaviour.
+  - gr_scale: the gain cell uses G_c = gr_scale * GR (also in the GR distortion and the auto makeup terms, and in the GR the feedback detector sees).
+  - gain_db: added to the output gain.
+  - gr_dist_scale: multiplies the k2 and k3 coefficients.
+  - drive_scale: multiplies the output-stage drive.
+  - hyst_scale: multiplies hysteresis_db.
+- **Switch off, or no offsets: bit-identical to today** (Python, C++, node, exports).
+- **Toggle:** a runtime parameter "Analogue Stereo" (0 off / 1 on), default `analog_stereo`. In the runtime node it is index 15, after GR Distortion (14); in every export profile it is appended as the last parameter, after GR Distortion, so no existing index moves.
+- **Node format v5:** v4 plus the analogue block [count, enabled, tolerance, seed, 9 x L, 9 x R]. Lowest-version encoding: v5 only when the model has offsets.
+- **Parity:** Python vs C++ on a stereo probe with the switch on (all terms non-zero, each release mode, both a linked and the independent link), GR RMS difference <= 0.05 dB, output RMS difference <= -80 dB; switch off is bit-identical to the v4 output.
+
+### Wizard
+- The variant is generated at finalize for every model: tolerance from project.json `analog_tolerance` (default 0.05), seed from project.json `analog_seed` (a new random seed when absent, then stored). The DSP default stays off.
+- Results page: "Analogue stereo" row showing the tolerance (0.5-5 %, editable) and the seed, with a "Re-roll" button. Re-roll or a new tolerance runs a new engine command `analog-stereo --project P [--tolerance T] [--seed S | --reroll]` that rewrites the offsets in the deliverable models and re-exports them, without refitting.
+- The report gets an "Analogue stereo" section: tolerance, seed, and the L / R offsets in plain units (dB, %).
+- **Implementation details** (the contract above holds; these fill in what it left open):
+  - Tolerance is a fraction everywhere (`--tolerance 0.03` = 3 %), clamped to [0.005, 0.05] (project.json and the command line); the Results page shows it as 0.5 - 5 % in 0.5 % steps (a drop-down).
+  - A seed is an integer in [0, 2**24) (the node stores it as float32). A seed outside the range, or a tolerance that is not a finite number, is an error: from the command line the command fails, from project.json finalize stops with the message. Only an absent seed is drawn at random. `--reroll` draws a seed that differs from the current one. `--seed` and `--reroll` exclude each other.
+  - The seed is stored back only into an existing project.json (the app always has one); without one it is kept in the model only. project.json keys other than `analog_tolerance` / `analog_seed` are left as they are.
+  - One tolerance and one seed apply to every deliverable model of a project (the main model and each mode), so the same seed gives the same offsets on all of them.
+  - `analog-stereo` works from `deliverables/summary.json` (the model, report and export entries): it rewrites each model JSON, replaces the report's "Analogue stereo" section (between HTML comment markers; inserted when missing), re-exports the node, headers and README with the node name and profile of the earlier export (recorded in the summary entry as `node_name` / `profile`, else read from the existing node file), and updates `summary.json`. It checks that every model field other than `analog_*` is unchanged and fails otherwise.
+  - The summary carries `analog_summary` (tolerance, seed, `has_offsets`, `default_on`, the stored `offsets` and the readable per-term `terms` list: dB for threshold and gain, % deviation for the scale terms), at the top level and in each deliverable entry. The app row reads the top-level one.

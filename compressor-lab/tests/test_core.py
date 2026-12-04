@@ -277,11 +277,12 @@ class ExportTests(unittest.TestCase):
         p = CompressorParams(threshold_db=-20.0, ratio=4.0, attack_ms=5.0, release_ms=120.0)
         specs = get_profile("la2a", p)
         self.assertEqual([s.id for s in specs],
-                         ["Input Drive", "Peak Reduction", "Output Gain", "GR Distortion"])
+                         ["Input Drive", "Peak Reduction", "Output Gain", "GR Distortion",
+                          "Analogue Stereo"])
         xml = generate_network_xml(p, profile="la2a")
         root = ET.fromstring(xml)
         params = root.findall(".//Parameter")
-        self.assertEqual(len(params), 4)   # Revision 8: GR Distortion is appended to every profile
+        self.assertEqual(len(params), 5)   # Revisions 8 / 9: GR Distortion, Analogue Stereo are appended
         snex = generate_snex_header(p, profile="la2a")
         self.assertIn("P == 0", snex)
         self.assertIn("inputGainDb", snex)

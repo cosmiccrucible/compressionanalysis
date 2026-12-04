@@ -1,9 +1,25 @@
 // CompLensCore.h - portable runtime compressor core for CompLens models.
 //
 // C++17, no JUCE, no allocation after construction, ASCII only.
-// Loads a CompLens model from a flat float array (format version 4, or the older
-// versions 3 / 2 / 1; written by complens/node_format.py) and reproduces complens/model.py
+// Loads a CompLens model from a flat float array (format version 5, or the older
+// versions 4 / 3 / 2 / 1; written by complens/node_format.py) and reproduces complens/model.py
 // UniversalCompressor.process() / _process_fast().
+//
+// Revision 9 (version 5), Analogue Stereo: per-channel component-tolerance offsets of nine
+// terms (format::AnalogTerm), L = channel 0, R = channel 1, used only while the runtime switch
+// (setAnalogStereo, node parameter "Analogue Stereo", default = the model's flag) is on, the
+// model holds offsets and the call has two or more channels (channels 2.. and mono use none).
+// With the switch off, or without offsets, the code path and the output are unchanged.
+//  * detector_scale scales rms_window_ms and detector_release_ms of the channel's detector;
+//  * threshold_db (dB) is added to the channel's level in dB after the link and the hysteresis,
+//    before the gain computer;
+//  * attack_scale scales every attack-type time (Attack knob time, opto charge times),
+//    release_scale every release-type time (release, taus, fast / slow, memory, hold, opto
+//    release) and divides the linear rates; the channel's coefficients are built from them;
+//  * gr_scale: the gain cell applies GR_c = gr_scale * GR (also in the GR distortion, the auto
+//    makeup and the signal the feedback detector sees); the reported GR is GR_c;
+//  * gain_db (dB) is added to the output gain, gr_dist_scale multiplies k2 and k3, drive_scale
+//    multiplies the tanh output drive, hyst_scale multiplies hysteresis_db.
 //
 // Revision 8 (version 4):
 //  * Hysteresis: a play (backlash) operator of width h = hysteresis_db (dB) on the detector
@@ -68,7 +84,8 @@ namespace runtime
 namespace format
 {
 constexpr float kMagic = 7031.0f;
-constexpr int kVersion = 4;
+constexpr int kVersion = 5;
+constexpr int kVersion4 = 4;
 constexpr int kVersion3 = 3;
 constexpr int kVersion2 = 2;
 constexpr int kVersion1 = 1;
@@ -167,6 +184,24 @@ constexpr int kLengthV3 = kBehaviourOffset + 2 + kMaxBehaviours * kBlockSize; //
 constexpr int kGrdOffset = kLengthV3;
 constexpr int kGrdCount = 7;
 constexpr int kLengthV4 = kGrdOffset + 1 + kGrdCount;                        // 545, version 4
+// Version 5: Revision 9 block [count, enabled, tolerance, seed, 9 x L, 9 x R] after the version 4
+// block (mirrors ANALOG_TERMS in complens/model.py and the block in complens/node_format.py).
+enum AnalogTerm
+{
+    kAThreshold = 0,   // dB, added to the level in dB
+    kAGrScale,         // factor on the GR
+    kAGain,            // dB, added to the output gain
+    kAAttack,          // factor on the attack-type times
+    kARelease,         // factor on the release-type times
+    kADetector,        // factor on the detector times
+    kAGrDist,          // factor on k2 and k3
+    kADrive,           // factor on the tanh output drive
+    kAHyst,            // factor on hysteresis_db
+    kAnalogTerms
+};
+constexpr int kAnalogOffset = kLengthV4;
+constexpr int kAnalogCount = 3 + 2 * kAnalogTerms;                           // 21
+constexpr int kLengthV5 = kAnalogOffset + 1 + kAnalogCount;                  // 567, version 5
 } // namespace format
 
 // Enum values stored in the model array.
@@ -286,6 +321,16 @@ struct Model
     double grDistK2[2] = {};
     double grDistK3[2] = {};
     double grDistDcHz = 5.0;
+
+    // Revision 9 (version 5; absent for older versions). analog[0] = L, analog[1] = R; the
+    // neutral values are 0 (dB terms) and 1 (factors).
+    bool analogPresent = false;
+    bool analogEnabled = false;
+    double analogTolerance = 0.0;
+    double analogSeed = 0.0;
+    double analog[2][format::kAnalogTerms] = {
+        { 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 },
+        { 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 } };
 };
 
 // Decodes one version 3 behaviour block (see format::BlockField). False on bad flags,
@@ -351,12 +396,14 @@ inline bool decodeBlock(const float* b, int& nameId, bool& measured, ReleaseSpec
     return true;
 }
 
-// Validate and decode a version 1 (335), 2 (337), 3 (537) or 4 (545) array. Returns
+// Validate and decode a version 1 (335), 2 (337), 3 (537), 4 (545) or 5 (567) array. Returns
 // false (out untouched) on a wrong magic, unknown version, a declared length that does
 // not belong to the version, a short array, bad counts/enums, a bad extension
 // block (extCount < 1, negative or non-finite release_lin_db_s), a bad behaviour section,
 // a bad revision 8 block (count < 7, negative hysteresis or DC frequency, enabled flag not
-// 0 / 1) or a non-finite value. Trailing floats beyond the declared length are ignored.
+// 0 / 1), a bad revision 9 block (count < 21, enabled flag not 0 / 1, negative tolerance, a seed
+// that is not a non-negative integer, a factor <= 0) or a non-finite value. Trailing floats
+// beyond the declared length are ignored.
 inline bool decodeModel(const float* d, int n, Model& out)
 {
     using namespace format;
@@ -366,6 +413,8 @@ inline bool decodeModel(const float* d, int n, Model& out)
         return false;
     int length;
     if (d[1] == static_cast<float>(kVersion))
+        length = kLengthV5;
+    else if (d[1] == static_cast<float>(kVersion4))
         length = kLengthV4;
     else if (d[1] == static_cast<float>(kVersion3))
         length = kLengthV3;
@@ -496,7 +545,7 @@ inline bool decodeModel(const float* d, int n, Model& out)
         m.behaviourDefault = static_cast<int>(def);
     }
 
-    if (length == kLengthV4)
+    if (length >= kLengthV4)
     {
         const float* g = d + kGrdOffset;
         if (!(g[0] >= static_cast<float>(kGrdCount)) || g[0] != std::floor(g[0]))
@@ -510,6 +559,27 @@ inline bool decodeModel(const float* d, int n, Model& out)
         m.grDistK3[0] = g[5];
         m.grDistK3[1] = g[6];
         m.grDistDcHz = g[7];
+    }
+
+    if (length == kLengthV5)
+    {
+        const float* a = d + kAnalogOffset;
+        if (!(a[0] >= static_cast<float>(kAnalogCount)) || a[0] != std::floor(a[0]))
+            return false;
+        if (!isInt(a[1], 0, 1) || !(a[2] >= 0.0f) || !(a[3] >= 0.0f) || a[3] != std::floor(a[3]))
+            return false;
+        for (int side = 0; side < 2; ++side)
+            for (int t = 0; t < kAnalogTerms; ++t)
+            {
+                const float v = a[4 + side * kAnalogTerms + t];
+                if (t != kAThreshold && t != kAGain && !(v > 0.0f))
+                    return false;
+                m.analog[side][t] = v;
+            }
+        m.analogPresent = true;
+        m.analogEnabled = a[1] > 0.5f;
+        m.analogTolerance = a[2];
+        m.analogSeed = a[3];
     }
 
     out = m;
@@ -548,6 +618,7 @@ public:
         stereoLink_ = m.stereoLink;
         sidechainSource_ = m.sidechainSource;
         setGrDistortion(m.grDistEnabled);
+        analogOn_ = m.analogEnabled;
         hpfSet_ = false;
         lpfSet_ = false;
         updateAll();
@@ -646,6 +717,20 @@ public:
         }
     }
     bool getGrDistortion() const { return grDistOn_; }
+    // Analogue Stereo switch (node parameter "Analogue Stereo"; version 5 models, default = the
+    // model's flag). On: channels 0 / 1 use the offsets L / R of the model (see the top of this
+    // file). A change rebuilds the per-channel coefficients; the channel states carry over.
+    // Like the other setters this must not run concurrently with process().
+    void setAnalogStereo(bool on)
+    {
+        if (on != analogOn_)
+        {
+            analogOn_ = on;
+            if (modelLoaded_)
+                updateTimeCoefficients();
+        }
+    }
+    bool getAnalogStereo() const { return analogOn_; }
     void setSidechainSource(int v) { sidechainSource_ = std::min(std::max(v, 0), 2); }
     // Overrides the model's highpass (or adds one in a free slot when hz > 20).
     void setSidechainHPF(float hz) { hpfHz_ = hz; hpfSet_ = true; updateFilters(); }
@@ -683,33 +768,48 @@ public:
         const bool feedback = m.topology == kFeedback || sidechainSource_ == kScOutput;
         const bool independent = stereoLink_ == kLinkIndependent;
         const bool rms = m.detector == kRms;
-        const bool useProgram = useProgram_;
         const int nsc = external ? numSidechainChannels : 0;
         const int nfilt = activeFilters_;
 
-        const double attack = attackCoeff_;
-        const double oneMinusAttack = 1.0 - attack;
-        const double release = releaseCoeff_;
-        const double relLinStep = relLinStep_;
-        const double relFast = relFastCoeff_;
-        const double relSlow = relSlowCoeff_;
-        const double relMem = relMemCoeff_;
         const double frac = fastFraction_;
         const double autoDepth = autoDepth_;
         const double autoCurve = autoCurve_;
-        const double rmsA = rmsAlpha_;
-        const double peakR = peakRelease_;
         const double ig = inputGain_;
         const double mix = mix_;
         const double makeupDb = makeupDb_ + m.outputGainDb;
         const double autoMakeup = m.autoMakeup;
         const bool stage = m.outputStage != kStageNone;
         const double hystDb = m.hysteresisDb;
-        const double halfH = 0.5 * hystDb;
         const bool gd = grDistOn_ && (m.grDistK2[0] != 0.0 || m.grDistK2[1] != 0.0
                                       || m.grDistK3[0] != 0.0 || m.grDistK3[1] != 0.0);
         const double gdAlpha = (m.grDistDcHz > 0.0)
                                    ? -std::expm1(-2.0 * kPi * m.grDistDcHz / sampleRate_) : 0.0;
+
+        // Per-channel coefficient sets and Analogue Stereo terms. Without the variant every
+        // channel uses the shared set and the neutral terms (0 dB, factor 1), so the arithmetic
+        // is the unchanged one.
+        const bool an = analogOn_ && m.analogPresent && nc >= 2;
+        const TimeCoef* tcs[kMaxChannels];
+        double thr[kMaxChannels], grs[kMaxChannels], gainDb[kMaxChannels], halfH[kMaxChannels];
+        double k2a[kMaxChannels], k2b[kMaxChannels], k3a[kMaxChannels], k3b[kMaxChannels];
+        double ge[kMaxChannels];
+        for (int c = 0; c < nc; ++c)
+        {
+            const bool use = an && c < 2;
+            const double* t = use ? m.analog[c] : nullptr;
+            tcs[c] = use ? &tcAn_[c] : &tc_;
+            thr[c] = use ? t[format::kAThreshold] : 0.0;
+            grs[c] = use ? t[format::kAGrScale] : 1.0;
+            gainDb[c] = use ? t[format::kAGain] : 0.0;
+            const double gds = use ? t[format::kAGrDist] : 1.0;
+            const double hs = use ? t[format::kAHyst] : 1.0;
+            halfH[c] = 0.5 * (hystDb * hs);
+            k2a[c] = m.grDistK2[0] * gds;
+            k2b[c] = m.grDistK2[1] * gds;
+            k3a[c] = m.grDistK3[0] * gds;
+            k3b[c] = m.grDistK3[1] * gds;
+            ge[c] = ch_[c].gr * grs[c];
+        }
 
         float blockMin = 1.0f;
         float lastGr = 0.0f;
@@ -721,6 +821,7 @@ public:
             for (int c = 0; c < nc; ++c)
             {
                 ChannelState& cs = ch_[c];
+                const TimeCoef& tc = *tcs[c];
                 const double x = static_cast<double>(io[c][i]);
                 dry[c] = audioInputGain ? x * ig : x;
                 double src;
@@ -737,7 +838,7 @@ public:
                     src = cs.filter[f].process(src);
                 if (rms)
                 {
-                    cs.rms = rmsA * cs.rms + (1.0 - rmsA) * src * src;
+                    cs.rms = tc.rmsAlpha * cs.rms + (1.0 - tc.rmsAlpha) * src * src;
                     det[c] = std::sqrt(std::max(cs.rms, 0.0));
                 }
                 else
@@ -746,64 +847,19 @@ public:
                     if (v >= cs.peak)
                         cs.peak = v;
                     else
-                        cs.peak = peakR * cs.peak + (1.0 - peakR) * v;
+                        cs.peak = tc.peakRelease * cs.peak + (1.0 - tc.peakRelease) * v;
                     det[c] = cs.peak;
                 }
             }
 
+            // Level in dB per channel after the link (the threshold offset is added after the
+            // hysteresis, in the gain computer call).
             double tgt[kMaxChannels];
-            if (hystDb > 0.0)
-            {
-                // Play operator on the detector level in dB, per channel, after the link.
-                double lvl[kMaxChannels];
-                if (independent)
-                {
-                    for (int c = 0; c < nc; ++c)
-                        lvl[c] = levelToDb(det[c]);
-                }
-                else
-                {
-                    double level;
-                    if (stereoLink_ == kLinkSum)
-                    {
-                        level = 0.0;
-                        for (int c = 0; c < nc; ++c)
-                            level += det[c];
-                    }
-                    else if (stereoLink_ == kLinkMean)
-                    {
-                        double acc = 0.0;
-                        for (int c = 0; c < nc; ++c)
-                            acc += det[c] * det[c];
-                        level = std::sqrt(acc / static_cast<double>(nc));
-                    }
-                    else
-                    {
-                        level = det[0];
-                        for (int c = 1; c < nc; ++c)
-                            level = std::max(level, det[c]);
-                    }
-                    const double ldb = levelToDb(level);
-                    for (int c = 0; c < nc; ++c)
-                        lvl[c] = ldb;
-                }
-                for (int c = 0; c < nc; ++c)
-                {
-                    ChannelState& cs = ch_[c];
-                    if (!cs.hystInit)
-                    {
-                        cs.hyst = lvl[c];
-                        cs.hystInit = true;
-                    }
-                    else
-                        cs.hyst = std::min(std::max(cs.hyst, lvl[c] - halfH), lvl[c] + halfH);
-                    tgt[c] = targetGr(cs.hyst);
-                }
-            }
-            else if (independent)
+            double lvl[kMaxChannels];
+            if (independent)
             {
                 for (int c = 0; c < nc; ++c)
-                    tgt[c] = targetGr(levelToDb(det[c]));
+                    lvl[c] = levelToDb(det[c]);
             }
             else
             {
@@ -827,18 +883,49 @@ public:
                     for (int c = 1; c < nc; ++c)
                         level = std::max(level, det[c]);
                 }
-                const double t = targetGr(levelToDb(level));
+                const double ldb = levelToDb(level);
                 for (int c = 0; c < nc; ++c)
-                    tgt[c] = t;
+                    lvl[c] = ldb;
+            }
+            if (hystDb > 0.0)
+            {
+                // Play operator on the detector level in dB, per channel, after the link.
+                for (int c = 0; c < nc; ++c)
+                {
+                    ChannelState& cs = ch_[c];
+                    if (!cs.hystInit)
+                    {
+                        cs.hyst = lvl[c];
+                        cs.hystInit = true;
+                    }
+                    else
+                        cs.hyst = std::min(std::max(cs.hyst, lvl[c] - halfH[c]), lvl[c] + halfH[c]);
+                    tgt[c] = targetGr(cs.hyst + thr[c]);
+                }
+            }
+            else if (independent)
+            {
+                for (int c = 0; c < nc; ++c)
+                    tgt[c] = targetGr(lvl[c] + thr[c]);
+            }
+            else
+            {
+                // linked: one gain computer evaluation unless the channels' thresholds differ
+                const double t0 = targetGr(lvl[0] + thr[0]);
+                for (int c = 0; c < nc; ++c)
+                    tgt[c] = (thr[c] == thr[0]) ? t0 : targetGr(lvl[c] + thr[c]);
             }
 
             for (int c = 0; c < nc; ++c)
             {
                 ChannelState& cs = ch_[c];
+                const TimeCoef& tc = *tcs[c];
+                const double attack = tc.attack;
+                const double oneMinusAttack = 1.0 - attack;
                 const double t = tgt[c];
                 if (optoMode_)
                 {
-                    cs.gr = optoStep(cs.oy, t);
+                    cs.gr = optoStep(cs.oy, t, tc);
                 }
                 else if (autoMode_)
                 {
@@ -846,19 +933,19 @@ public:
                     {
                         cs.grFast = attack * cs.grFast + oneMinusAttack * t;
                         cs.grSlow = attack * cs.grSlow + oneMinusAttack * t;
-                        cs.hold = holdSamples_;
+                        cs.hold = tc.holdSamples;
                     }
                     else if (cs.hold > 0.0)
                         cs.hold -= 1.0;
                     else
                     {
-                        cs.grFast = relFast * cs.grFast + (1.0 - relFast) * t;
-                        cs.grSlow = relSlow * cs.grSlow + (1.0 - relSlow) * t;
+                        cs.grFast = tc.relFast * cs.grFast + (1.0 - tc.relFast) * t;
+                        cs.grSlow = tc.relSlow * cs.grSlow + (1.0 - tc.relSlow) * t;
                     }
                     if (cs.gr >= cs.memory)
                         cs.memory = cs.gr;
                     else
-                        cs.memory = relMem * cs.memory + (1.0 - relMem) * cs.gr;
+                        cs.memory = tc.relMem * cs.memory + (1.0 - tc.relMem) * cs.gr;
                     double mm = std::min(cs.memory, 24.0);
                     mm = std::max(mm, 0.0);
                     double w = autoDepth * std::pow(mm / 12.0, autoCurve);
@@ -871,14 +958,14 @@ public:
                     {
                         cs.grFast = attack * cs.grFast + oneMinusAttack * (t * frac);
                         cs.grSlow = attack * cs.grSlow + oneMinusAttack * (t * (1.0 - frac));
-                        cs.hold = holdSamples_;
+                        cs.hold = tc.holdSamples;
                     }
                     else if (cs.hold > 0.0)
                         cs.hold -= 1.0;
                     else
                     {
-                        cs.grFast = relFast * cs.grFast + (1.0 - relFast) * (t * frac);
-                        cs.grSlow = relSlow * cs.grSlow + (1.0 - relSlow) * (t * (1.0 - frac));
+                        cs.grFast = tc.relFast * cs.grFast + (1.0 - tc.relFast) * (t * frac);
+                        cs.grSlow = tc.relSlow * cs.grSlow + (1.0 - tc.relSlow) * (t * (1.0 - frac));
                     }
                     cs.gr = cs.grFast + cs.grSlow;
                 }
@@ -887,60 +974,64 @@ public:
                     if (t > cs.gr)
                     {
                         cs.gr = attack * cs.gr + oneMinusAttack * t;
-                        cs.hold = holdSamples_;
+                        cs.hold = tc.holdSamples;
                     }
                     else if (cs.hold > 0.0)
                         cs.hold -= 1.0;
                     else
                     {
-                        double rc = release;
-                        if (useProgram)
-                            rc = std::exp(-1.0 / std::max(releaseTauMs(cs.gr) * 0.001 * sampleRate_, 1.0));
+                        double rc = tc.release;
+                        if (useProgram_)
+                            rc = std::exp(-1.0 / std::max(releaseTauMs(cs.gr, tc) * 0.001 * sampleRate_, 1.0));
                         cs.gr = rc * cs.gr + (1.0 - rc) * t;
-                        if (relLinStep > 0.0)
+                        if (tc.relLinStep > 0.0)
                         {
-                            cs.gr -= relLinStep;
+                            cs.gr -= tc.relLinStep;
                             if (cs.gr < t)
                                 cs.gr = t;
                         }
                     }
                 }
 
-                const double gc = std::exp(-cs.gr * kDbToNeper);
+                // gain cell: it applies GR_c = gr_scale * GR
+                const double gec = cs.gr * grs[c];
+                ge[c] = gec;
+                const double gc = std::exp(-gec * kDbToNeper);
+                const double makeupC = makeupDb + gainDb[c];
                 double y;
                 if (gd)
                 {
                     // GR distortion: v = gain-reduced signal, d = c2 v^2 + c3 v^3 through the
                     // DC blocker (a one-pole tracker that is subtracted), cell output v + d.
-                    const double gg = cs.gr > 0.0 ? cs.gr : 0.0;
+                    const double gg = gec > 0.0 ? gec : 0.0;
                     const double v = dry[c] * gc;
-                    const double dd = (m.grDistK2[0] * gg + m.grDistK2[1] * gg * gg) * v * v
-                                      + (m.grDistK3[0] * gg + m.grDistK3[1] * gg * gg) * v * v * v;
+                    const double dd = (k2a[c] * gg + k2b[c] * gg * gg) * v * v
+                                      + (k3a[c] * gg + k3b[c] * gg * gg) * v * v * v;
                     cs.gdLp += gdAlpha * (dd - cs.gdLp);
                     if (std::fabs(cs.gdLp) < 1.0e-30)
                         cs.gdLp = 0.0;          // no denormals after long silence
-                    y = (v + (dd - cs.gdLp)) * std::exp((makeupDb + autoMakeup * cs.gr) * kDbToNeper);
+                    y = (v + (dd - cs.gdLp)) * std::exp((makeupC + autoMakeup * gec) * kDbToNeper);
                 }
                 else
                 {
-                    const double g = std::exp((-cs.gr + makeupDb + autoMakeup * cs.gr) * kDbToNeper);
+                    const double g = std::exp((-gec + makeupC + autoMakeup * gec) * kDbToNeper);
                     y = dry[c] * g;
                 }
                 if (stage)
-                    y = shape(y);
+                    y = shape(y, tc);
                 io[c][i] = static_cast<float>(dry[c] * (1.0 - mix) + y * mix);
                 cs.fb = dry[c] * gc;
                 if (static_cast<float>(gc) < blockMin)
                     blockMin = static_cast<float>(gc);
                 if (grDbInterleaved != nullptr)
                     grDbInterleaved[static_cast<std::size_t>(i) * static_cast<std::size_t>(nc) + static_cast<std::size_t>(c)]
-                        = static_cast<float>(cs.gr);
+                        = static_cast<float>(gec);
             }
             if (i == numSamples - 1)
             {
                 double acc = 0.0;
                 for (int c = 0; c < nc; ++c)
-                    acc += ch_[c].gr;
+                    acc += ge[c];
                 lastGr = static_cast<float>(acc / static_cast<double>(nc));
             }
         }
@@ -1041,6 +1132,52 @@ private:
         }
     }
 
+    // Time-dependent coefficients of one channel: the shared set (scales 1) or the set of one
+    // channel of the Analogue Stereo variant (the scales of that channel).
+    struct TimeCoef
+    {
+        double attack = 0.99, release = 0.999, relLinStep = 0.0;
+        double relFast = 0.99, relSlow = 0.999, relMem = 0.999;
+        double rmsAlpha = 0.99, peakRelease = 0.99, holdSamples = 0.0;
+        double relScale = 1.0;                      // release knob scale * release_scale (program taus)
+        double tanhDrive = 1.0, tanhNorm = 1.0;
+        // opto
+        int oK = 0;
+        double oW[format::kMaxOptoBranches] = {}, oAc[format::kMaxOptoBranches] = {},
+               oAr[format::kMaxOptoBranches] = {};
+        double oTr0 = 1.0, oWref = 1.0, oDose = 0.0, oLin = 0.0, oTa = 1.0, oLevelK = 0.0,
+               oHistK = 0.0, oCreep = 0.0;
+        bool oMax = false, oExt = false, oHistMid = false;
+    };
+
+    // Builds a coefficient set from the active release behaviour. aS / rS / dS scale the attack-,
+    // release- and detector-type times (analog_scale terms), dr the output drive; all 1 = the
+    // shared set (x * 1.0 is exact, so that set is the unscaled arithmetic).
+    void computeTimeCoef(TimeCoef& out, double aS, double rS, double dS, double dr) const
+    {
+        const Model& m = model_;
+        const ReleaseSpec& r = rs_;
+        const double rsc = relScale_ * rS;
+        out.relScale = rsc;
+        out.attack = coeffFor(attackMs_ * attackScale_ * aS);
+        // A behaviour of a version 3 model uses its own release time stretched by the Release knob.
+        out.release = coeffFor((m.behaviourCount > 0 ? r.releaseMs * relScale_ : releaseMs_) * rS);
+        // Linear release rate per sample (dB). The Release knob stretches the
+        // whole release in time: tau scales by relScale_, the rate by 1/relScale_.
+        out.relLinStep = (r.linDbS > 0.0 && rsc > 0.0) ? r.linDbS / (sampleRate_ * rsc) : 0.0;
+        out.relFast = coeffFor(r.fastMs * rsc);
+        out.relSlow = coeffFor(r.slowMs * rsc);
+        out.relMem = coeffFor(r.memoryMs * rS);
+        out.rmsAlpha = coeffFor(m.rmsWindowMs * dS);
+        out.peakRelease = coeffFor(m.detectorReleaseMs * dS);
+        out.holdSamples = std::max(0.0, r.holdMs * rS * 0.001 * sampleRate_);
+        const double d = std::max(m.outputDrive * dr, 1.0e-3);
+        out.tanhDrive = d;
+        out.tanhNorm = std::max(std::tanh(d), kEps);
+        if (optoMode_)
+            computeOpto(out, aS, rsc);
+    }
+
     void updateTimeCoefficients()
     {
         const Model& m = model_;
@@ -1050,33 +1187,20 @@ private:
         // A behaviour with its own attack scales the Attack knob by r.attackMs / model attack
         // (exactly 1 without an override).
         attackScale_ = m.attackMs > 1.0e-12 ? r.attackMs / m.attackMs : 1.0;
-        attackCoeff_ = coeffFor(attackMs_ * attackScale_);
-        // A behaviour of a version 3 model uses its own release time stretched by the Release knob.
-        releaseCoeff_ = coeffFor(m.behaviourCount > 0 ? r.releaseMs * relScale_ : releaseMs_);
-        // Linear release rate per sample (dB). The Release knob stretches the
-        // whole release in time: tau scales by relScale_, the rate by 1/relScale_.
-        relLinStep_ = (r.linDbS > 0.0 && relScale_ > 0.0)
-                          ? r.linDbS / (sampleRate_ * relScale_) : 0.0;
-        relFastCoeff_ = coeffFor(r.fastMs * relScale_);
-        relSlowCoeff_ = coeffFor(r.slowMs * relScale_);
-        relMemCoeff_ = coeffFor(r.memoryMs);
         fastFraction_ = std::min(std::max(r.fastFraction, 0.0), 1.0);
         autoDepth_ = std::min(std::max(r.autoDepth, 0.0), 1.0);
         autoCurve_ = std::max(0.05, r.autoCurve);
-        rmsAlpha_ = coeffFor(m.rmsWindowMs);
-        peakRelease_ = coeffFor(m.detectorReleaseMs);
-        holdSamples_ = std::max(0.0, r.holdMs * 0.001 * sampleRate_);
         const bool both = r.fastMs > 0.0 && r.slowMs > 0.0;
         dualMode_ = r.mode == kReleaseDual && both;
         autoMode_ = r.mode == kReleaseAuto && both;
         useProgram_ = r.mode == kReleaseProgram && r.tauCount > 0;
         optoMode_ = r.mode == kReleaseOpto && r.optoK >= 1;
-        if (optoMode_)
-            updateOpto();
-        const double d = std::max(m.outputDrive, 1.0e-3);
-        tanhDrive_ = d;
-        tanhNorm_ = std::max(std::tanh(d), kEps);
         clipLevel_ = std::max(m.clipLevel, kEps);
+        computeTimeCoef(tc_, 1.0, 1.0, 1.0, 1.0);
+        if (analogOn_ && m.analogPresent)
+            for (int c = 0; c < 2; ++c)
+                computeTimeCoef(tcAn_[c], m.analog[c][format::kAAttack], m.analog[c][format::kARelease],
+                                m.analog[c][format::kADetector], m.analog[c][format::kADrive]);
     }
 
     static bool coefficients(const FilterSpec& s, double sr, Biquad& bq)
@@ -1211,11 +1335,11 @@ private:
         return ys[lo] + t * (ys[hi] - ys[lo]);
     }
 
-    double releaseTauMs(double grDb) const
+    double releaseTauMs(double grDb, const TimeCoef& tc) const
     {
         const ReleaseSpec& r = rs_;
         const int n = r.tauCount;
-        return interp(grDb, r.tauX, r.tauY, n, r.tauY[0], r.tauY[n - 1]) * relScale_;
+        return interp(grDb, r.tauX, r.tauY, n, r.tauY[0], r.tauY[n - 1]) * tc.relScale;
     }
 
     // ---- opto release (complens/model.py opto_coeffs / opto_ext / opto_step) ----
@@ -1228,67 +1352,69 @@ private:
 
     // Per-step coefficients of the active opto behaviour. The Release knob stretches the
     // release time constants (and divides the linear rate) by relScale_, the Attack knob the
-    // branch-0 charge time constant; both are exactly 1 at the model defaults.
-    void updateOpto()
+    // branch-0 charge time constant; both are exactly 1 at the model defaults. ``aS`` scales the
+    // attack-type times (branch-0 charge and the other charge times), ``rsc`` is the release
+    // scale including the channel's release_scale.
+    void computeOpto(TimeCoef& o, double aS, double rsc) const
     {
         const ReleaseSpec& r = rs_;
         const int k = r.optoK;
-        const double atk = attackMs_ * attackScale_;
+        const double atk = attackMs_ * attackScale_ * aS;
         for (int i = 0; i < k; ++i)
         {
-            oW_[i] = r.optoW[i];
-            oAc_[i] = stepFraction(i == 0 ? atk : r.optoCharge[i]);
-            oAr_[i] = stepFraction(r.optoRelease[i] * relScale_);
+            o.oW[i] = r.optoW[i];
+            o.oAc[i] = stepFraction(i == 0 ? atk : r.optoCharge[i] * aS);
+            o.oAr[i] = stepFraction(r.optoRelease[i] * rsc);
         }
-        oK_ = k;
-        oTr0_ = std::max(r.optoRelease[0] * relScale_ * 0.001 * sampleRate_, 1.0);
-        oWref_ = std::max(r.optoW[k - 1] * kOptoDoseRefDb, 1.0e-6);
-        oDose_ = r.optoDoseK;
-        oMax_ = r.optoMax;
-        oLin_ = (r.optoLinDbS > 0.0 && relScale_ > 0.0) ? r.optoLinDbS / (sampleRate_ * relScale_) : 0.0;
-        oExt_ = r.optoLevelK > 0.0 || r.optoHistK > 0.0 || r.optoHistMid || r.optoCreep > 0.0;
-        oTa_ = std::max(atk * 0.001 * sampleRate_, 1.0);
-        oLevelK_ = r.optoLevelK;
-        oHistK_ = r.optoHistK;
-        oHistMid_ = r.optoHistMid;
-        oCreep_ = r.optoCreep;
+        o.oK = k;
+        o.oTr0 = std::max(r.optoRelease[0] * rsc * 0.001 * sampleRate_, 1.0);
+        o.oWref = std::max(r.optoW[k - 1] * kOptoDoseRefDb, 1.0e-6);
+        o.oDose = r.optoDoseK;
+        o.oMax = r.optoMax;
+        o.oLin = (r.optoLinDbS > 0.0 && rsc > 0.0) ? r.optoLinDbS / (sampleRate_ * rsc) : 0.0;
+        o.oExt = r.optoLevelK > 0.0 || r.optoHistK > 0.0 || r.optoHistMid || r.optoCreep > 0.0;
+        o.oTa = std::max(atk * 0.001 * sampleRate_, 1.0);
+        o.oLevelK = r.optoLevelK;
+        o.oHistK = r.optoHistK;
+        o.oHistMid = r.optoHistMid;
+        o.oCreep = r.optoCreep;
     }
 
     // One sample of the opto recursion: updates y[0..K), returns GR in dB.
-    double optoStep(double* y, double tgt) const
+    double optoStep(double* y, double tgt, const TimeCoef& tc) const
     {
-        const int n = oK_;
+        const int n = tc.oK;
         double ar0;
-        if (oDose_ > 0.0)
-            ar0 = -std::expm1(-1.0 / (oTr0_ * (1.0 + oDose_ * y[n - 1] / oWref_)));
+        if (tc.oDose > 0.0)
+            ar0 = -std::expm1(-1.0 / (tc.oTr0 * (1.0 + tc.oDose * y[n - 1] / tc.oWref)));
         else
-            ar0 = oAr_[0];
+            ar0 = tc.oAr[0];
         double total = 0.0;
-        if (!oExt_)
+        if (!tc.oExt)
         {
             for (int i = 0; i < n; ++i)
             {
-                const double t = oW_[i] * tgt;
+                const double t = tc.oW[i] * tgt;
                 double yi = y[i];
                 if (t > yi)
-                    yi += (t - yi) * oAc_[i];
+                    yi += (t - yi) * tc.oAc[i];
                 else
                 {
-                    yi += (t - yi) * (i == 0 ? ar0 : oAr_[i]);
-                    if (oLin_ > 0.0 && i == n - 1)
-                        yi = std::max(yi - oLin_, t);
+                    yi += (t - yi) * (i == 0 ? ar0 : tc.oAr[i]);
+                    if (tc.oLin > 0.0 && i == n - 1)
+                        yi = std::max(yi - tc.oLin, t);
                 }
                 y[i] = yi;
-                total = oMax_ ? std::max(total, yi) : total + yi;
+                total = tc.oMax ? std::max(total, yi) : total + yi;
             }
             return total;
         }
-        const double hf = oHistK_ > 0.0 ? 1.0 + oHistK_ * (y[n - 1] / oWref_) : 1.0;
+        const double hf = tc.oHistK > 0.0 ? 1.0 + tc.oHistK * (y[n - 1] / tc.oWref) : 1.0;
         for (int i = 0; i < n; ++i)
         {
-            double t = oW_[i] * tgt;
-            if (i == n - 1 && oCreep_ > 0.0)
-                t *= 1.0 + oCreep_;
+            double t = tc.oW[i] * tgt;
+            if (i == n - 1 && tc.oCreep > 0.0)
+                t *= 1.0 + tc.oCreep;
             double yi = y[i];
             if (t > yi)
             {
@@ -1296,24 +1422,24 @@ private:
                 if (i == 0)
                 {
                     double f = hf;
-                    if (oLevelK_ > 0.0)
-                        f *= 1.0 + oLevelK_ * (t - yi) / kOptoDoseRefDb;
-                    a = f == 1.0 ? oAc_[0] : -std::expm1(-f / oTa_);
+                    if (tc.oLevelK > 0.0)
+                        f *= 1.0 + tc.oLevelK * (t - yi) / kOptoDoseRefDb;
+                    a = f == 1.0 ? tc.oAc[0] : -std::expm1(-f / tc.oTa);
                 }
-                else if (oHistMid_ && i < n - 1 && hf != 1.0)
-                    a = -std::expm1(std::log1p(-oAc_[i]) * hf);
+                else if (tc.oHistMid && i < n - 1 && hf != 1.0)
+                    a = -std::expm1(std::log1p(-tc.oAc[i]) * hf);
                 else
-                    a = oAc_[i];
+                    a = tc.oAc[i];
                 yi += (t - yi) * a;
             }
             else
             {
-                yi += (t - yi) * (i == 0 ? ar0 : oAr_[i]);
-                if (oLin_ > 0.0 && i == n - 1)
-                    yi = std::max(yi - oLin_, t);
+                yi += (t - yi) * (i == 0 ? ar0 : tc.oAr[i]);
+                if (tc.oLin > 0.0 && i == n - 1)
+                    yi = std::max(yi - tc.oLin, t);
             }
             y[i] = yi;
-            total = oMax_ ? std::max(total, yi) : total + yi;
+            total = tc.oMax ? std::max(total, yi) : total + yi;
         }
         return total;
     }
@@ -1433,11 +1559,11 @@ private:
         return std::max(0.0, curvePart * (1.0 - w) + paramPart * w);
     }
 
-    double shape(double x) const
+    double shape(double x, const TimeCoef& tc) const
     {
         const Model& m = model_;
         if (m.outputStage == kStageTanh)
-            return std::tanh(tanhDrive_ * x) / tanhNorm_;
+            return std::tanh(tc.tanhDrive * x) / tc.tanhNorm;
         if (m.outputStage == kStageClip)
             return std::min(std::max(x, -clipLevel_), clipLevel_);
         if (m.outputStage == kStageTable && m.tableCount >= 2)
@@ -1466,28 +1592,23 @@ private:
     double attackMs_ = 10.0, releaseMs_ = 100.0, makeupDb_ = 0.0, mix_ = 1.0;
     int stereoLink_ = kLinkMax, sidechainSource_ = kScInput;
     bool grDistOn_ = false;
+    bool analogOn_ = false;
     double hpfHz_ = 20.0, lpfHz_ = 20000.0;
     bool hpfSet_ = false, lpfSet_ = false;
 
     // derived
     double inputGain_ = 1.0, relScale_ = 1.0;
-    double attackCoeff_ = 0.99, releaseCoeff_ = 0.999, relLinStep_ = 0.0;
-    double relFastCoeff_ = 0.99, relSlowCoeff_ = 0.999, relMemCoeff_ = 0.999;
     double fastFraction_ = 0.5, autoDepth_ = 0.0, autoCurve_ = 1.0;
-    double rmsAlpha_ = 0.99, peakRelease_ = 0.99, holdSamples_ = 0.0;
-    double tanhDrive_ = 1.0, tanhNorm_ = 1.0, clipLevel_ = 1.0;
+    double clipLevel_ = 1.0;
     bool dualMode_ = false, autoMode_ = false, useProgram_ = false, optoMode_ = false;
     double attackScale_ = 1.0;
 
-    // active release behaviour and its opto coefficients
+    // active release behaviour; coefficient sets: shared (tc_) and, while Analogue Stereo
+    // renders, channel L / R (tcAn_)
     int behaviour_ = 0;
     ReleaseSpec rs_;
-    int oK_ = 0;
-    double oW_[format::kMaxOptoBranches] = {}, oAc_[format::kMaxOptoBranches] = {},
-           oAr_[format::kMaxOptoBranches] = {};
-    double oTr0_ = 1.0, oWref_ = 1.0, oDose_ = 0.0, oLin_ = 0.0, oTa_ = 1.0, oLevelK_ = 0.0,
-           oHistK_ = 0.0, oCreep_ = 0.0;
-    bool oMax_ = false, oExt_ = false, oHistMid_ = false;
+    TimeCoef tc_;
+    TimeCoef tcAn_[2];
     int activeFilters_ = 0;
 
     ChannelState ch_[kMaxChannels];

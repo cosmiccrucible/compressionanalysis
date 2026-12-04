@@ -239,6 +239,18 @@ bool Project::save()
     return writeJsonFile (projectFile(), data);
 }
 
+void Project::reloadKeys (const juce::StringArray& keys)
+{
+    if (! opened)
+        return;
+    const auto v = juce::JSON::parse (projectFile());
+    if (! v.isObject())
+        return;
+    for (auto& k : keys)
+        if (v.hasProperty (juce::Identifier (k)))
+            setProp (data, k, getProp (v, k));
+}
+
 juce::String Project::getString (const juce::String& key, const juce::String& def) const
 {
     const auto v = getProp (data, key);

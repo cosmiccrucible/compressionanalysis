@@ -11,7 +11,7 @@ from xml.dom import minidom
 
 import numpy as np
 
-from .model import CompressorParams, gr_dist_coeffs
+from .model import ANALOG_TERMS, CompressorParams, analog_channels, gr_dist_coeffs
 from .profiles import EXPORT_STEREO_LINK, ParamSpec, export_stereo_link, get_profile
 
 MAX_OPTO_BRANCHES = 4      # same limit as node_format
@@ -112,6 +112,8 @@ def _cpp_set_parameter(specs: list[ParamSpec]) -> str:
             call = "setReleaseBehaviour((int)(value + 0.5f))"
         elif field == "gr_dist_enabled":
             call = "setGrDistortion((int)(value + 0.5f))"
+        elif field == "analog_stereo":
+            call = "setAnalogStereo((int)(value + 0.5f))"
         else:
             continue
         lines.append(f"            case {i}: {call}; break;")
@@ -171,9 +173,10 @@ def release_profile(profile: str, p: CompressorParams) -> list[ParamSpec]:
     out = [sel if s.id == "Release" else s for s in specs]
     if not any(s.id == "Release" for s in specs):
         out.append(sel)
-        # GR Distortion stays the last parameter, so no existing index moves
-        gd = [s for s in out if s.field == "gr_dist_enabled"]
-        out = [s for s in out if s.field != "gr_dist_enabled"] + gd
+        # GR Distortion and Analogue Stereo stay the last two parameters, so no existing index moves
+        tail_fields = ("gr_dist_enabled", "analog_stereo")
+        tail = [s for f in tail_fields for s in out if s.field == f]
+        out = [s for s in out if s.field not in tail_fields] + tail
     return out
 
 
@@ -525,6 +528,513 @@ def _ext_precision_snex(text: str) -> str:
     return text
 
 
+# ---------------------------------------------------------------------------
+# Analogue Stereo (Revision 9) in the generated headers
+# ---------------------------------------------------------------------------
+# A model with ``analog_offsets`` gets the per-channel component-tolerance variant baked into the
+# generated cores as constants (channel 0 = L, channel 1 = R, a mono stream uses none). The
+# variant is added by patching the finished text, so a model without offsets keeps exactly the text
+# it had before. The switch (Analogue Stereo parameter) selects the variant at run time; with the
+# switch off the single (shared) coefficient set and the original sample loop run, so the output
+# equals the model without offsets.
+#
+# Where each term acts (same as complens/model.py and CompLensCore.h):
+#   detector_scale   RMS window and peak release of the channel's detector (time scale)
+#   threshold_db     added to the level (dB) after the link and the hysteresis, before the gain computer
+#   attack_scale     attack-type times (attack, opto charge times)
+#   release_scale    release-type times (release, taus, fast / slow / memory, hold, opto release);
+#                    the linear release rates are divided by it
+#   gr_scale         the gain cell applies G_c = GR * gr_scale (also GR distortion, auto makeup,
+#                    the feedback value and the reported GR); the state stays unscaled
+#   gain_db          added to the makeup
+#   gr_dist_scale    multiplies k2 and k3
+#   drive_scale      multiplies the tanh drive
+#   hyst_scale       multiplies the hysteresis width
+# The time terms build one coefficient set per channel (the shared update runs with the channel's
+# scales and the result is saved); the sample loop loads the channel's set before it runs the
+# detector or the release of that channel.
+
+_AN_SHORT = ("Thr", "Grs", "Gain", "Atk", "Rel", "Det", "Gds", "Drv", "Hys")   # order of ANALOG_TERMS
+
+
+def _analog_sets(ext: bool) -> list[tuple[str, str, str, int]]:
+    """(member stem, type, field, array length) of the time-dependent coefficients that are
+    saved per channel. The member is ``<stem>_`` in C++ and ``<stem>`` in SNEX."""
+    rel_t = "double" if ext else "float"
+    sets = [("attackCoeff", "float", 0), ("releaseCoeff", rel_t, 0), ("releaseFastCoeff", "float", 0),
+            ("releaseSlowCoeff", "float", 0), ("releaseMemoryCoeff", "float", 0),
+            ("detectorReleaseCoeff", "float", 0), ("rmsAlpha", "float", 0), ("holdSamples", "float", 0),
+            ("anRel", "double", 0)]
+    if ext:
+        sets += [("releaseScale", "double", 0), ("releaseLinStep", "float", 0), ("optoAc", "double", 4),
+                 ("optoAr", "double", 4), ("optoTr0", "double", 0), ("optoTa", "double", 0),
+                 ("optoLin", "double", 0)]
+    return [(n, t, n[0].lower() + n[1:], k) for n, t, k in sets]
+
+
+def _analog_cpp(text: str, p: CompressorParams, info: Optional[dict[str, Any]]) -> str:
+    """Generated C++ header text with the Analogue Stereo variant (see the block comment above)."""
+    ch = analog_channels(p)
+    if ch is None:
+        return text
+    ext = info is not None
+    # -- 1. comment of the switch
+    text = _swap(text,
+                 "    // Analogue Stereo switch (0 off / 1 on). This generated core is the single (shared) model: it\n"
+                 "    // keeps the flag but does not render the per-channel component-tolerance variant; that is\n"
+                 "    // done by the CompLens runtime node (CompLensCore.h, node format version 5).\n",
+                 "    // Analogue Stereo switch (0 off / 1 on). On renders the per-channel component-tolerance\n"
+                 "    // variant (the offsets baked in kAnalog: channel 0 = L, channel 1 = R, a mono stream uses\n"
+                 "    // none); off is the single model. The channel states carry over a switch.\n")
+    # -- 2. time coefficients of the shared update take the channel's scales (1.0 = unchanged)
+    text = _swap(text, "attackCoeff_ = smoothCoeff(parameters_.attackMs, sampleRate_);",
+                 "attackCoeff_ = smoothCoeff((float)(parameters_.attackMs * anAtk_), sampleRate_);")
+    text, n = re.subn(r"releaseCoeff_ = (smoothCoeffD?)\(parameters_\.releaseMs, sampleRate_\);",
+                      lambda m: (f"releaseCoeff_ = {m.group(1)}("
+                                 + ("parameters_.releaseMs * anRel_" if m.group(1) == "smoothCoeffD"
+                                    else "(float)(parameters_.releaseMs * anRel_)") + ", sampleRate_);"), text)
+    if n != 1:
+        raise AssertionError("analogue patch: release coefficient line not found")
+    for fld in ("Fast", "Slow", "Memory"):
+        text = _swap(text, f"smoothCoeff(std::max(parameters_.release{fld}Ms, 0.1f), sampleRate_)",
+                     f"smoothCoeff(std::max((float)(parameters_.release{fld}Ms * anRel_), 0.1f), sampleRate_)")
+    text = _swap(text, "detectorReleaseCoeff_ = smoothCoeff(parameters_.detectorReleaseMs, sampleRate_);",
+                 "detectorReleaseCoeff_ = smoothCoeff((float)(parameters_.detectorReleaseMs * anDet_), sampleRate_);")
+    text = _swap(text, "rmsAlpha_ = smoothCoeff(parameters_.rmsWindowMs, sampleRate_);",
+                 "rmsAlpha_ = smoothCoeff((float)(parameters_.rmsWindowMs * anDet_), sampleRate_);")
+    text = _swap(text, "holdSamples_ = parameters_.holdMs * 0.001f * (float)sampleRate_;",
+                 "holdSamples_ = parameters_.holdMs * (float)anRel_ * 0.001f * (float)sampleRate_;")
+    text = _swap(text, "const float tau = parameters_.releaseMs * (1.0f + releaseProgram_",
+                 "const float tau = parameters_.releaseMs * (float)anRel_ * (1.0f + releaseProgram_")
+    if ext:
+        text = _swap(text, "releaseScale_ = std::max((double)parameters_.releaseMs, 0.1) / std::max((double)b.releaseMs, 0.1);",
+                     "releaseScale_ = std::max((double)parameters_.releaseMs, 0.1) / std::max((double)b.releaseMs, 0.1) * anRel_;")
+        text = _swap(text, "optoAc_[i] = stepFraction(i == 0 ? (double)parameters_.attackMs : b.optoCharge[i], sr);",
+                     "optoAc_[i] = stepFraction((i == 0 ? (double)parameters_.attackMs : b.optoCharge[i]) * anAtk_, sr);")
+        text = _swap(text, "optoTa_ = std::max((double)parameters_.attackMs * 0.001 * sr, 1.0);",
+                     "optoTa_ = std::max((double)parameters_.attackMs * anAtk_ * 0.001 * sr, 1.0);")
+    # -- 3. the gain computer's output drive
+    text = _swap(text, "    float shape(float x) const\n", "    float shape(float x, float driveScale = 1.0f) const\n")
+    text = _swap(text, "const float d = std::max(parameters_.outputDrive, 0.001f);",
+                 "const float d = std::max(parameters_.outputDrive * driveScale, 0.001f);")
+    # -- 4. the shared update becomes updateTimeCoefficients; updateCoefficients builds the sets
+    sets = _analog_sets(ext)
+    save = []
+    load = []
+    decl = []
+    for stem, typ, fld, k in sets:
+        mem = stem + "_"
+        if k:
+            decl.append(f"        {typ} {fld}[{k}];")
+            save.append(f"        for (int i = 0; i < {k}; ++i)\n            s.{fld}[i] = {mem}[i];")
+            load.append(f"        for (int i = 0; i < {k}; ++i)\n            {mem}[i] = s.{fld}[i];")
+        else:
+            decl.append(f"        {typ} {fld} = 0;")
+            save.append(f"        s.{fld} = {mem};")
+            load.append(f"        {mem} = s.{fld};")
+    table = ",\n        ".join("{ " + ", ".join(_d(c[k]) for k in ANALOG_TERMS) + " }" for c in ch)
+    block = """    // ---- Analogue Stereo (component-tolerance L/R variant) ------------------------
+    // Baked offsets of channel 0 (L) and 1 (R), the terms in the order of complens ANALOG_TERMS:
+    // threshold dB, gr scale, gain dB, attack scale, release scale, detector scale, GR distortion
+    // scale, drive scale, hysteresis scale.
+    static constexpr double kAnalog[2][9] = {
+        @TABLE@
+    };
+
+    struct TimeSet
+    {
+@DECL@
+    };
+
+    void saveTime(TimeSet& s) const
+    {
+@SAVE@
+    }
+
+    void loadTime(const TimeSet& s)
+    {
+@LOAD@
+    }
+
+    // The shared set again, after the analogue loop has loaded a channel's set.
+    void loadSharedTime()
+    {
+        if (tcDirty_)
+        {
+            loadTime(tcShared_);
+            tcDirty_ = false;
+        }
+    }
+
+    // Play operator of the channel with its own width (hysteresisDb * hyst_scale).
+    float hysteresisAn(ChannelState& c, float levelDb, float scale) const
+    {
+        const float h = 0.5f * (parameters_.hysteresisDb * scale);
+        if (!c.hystInit)
+        {
+            c.hyst = levelDb;
+            c.hystInit = true;
+        }
+        else
+            c.hyst = std::min(std::max(c.hyst, levelDb - h), levelDb + h);
+        return c.hyst;
+    }
+
+    // gainCell with the effective GR ge = GR * gr_scale and the coefficients scaled by gds.
+    float gainCellAn(float x, float gc, ChannelState& c, float ge, float gds) const
+    {
+        const float g = ge > 0.0f ? ge : 0.0f;
+        const float v = x * gc;
+        const float c2 = (parameters_.grDistK2a * gds + parameters_.grDistK2b * gds * g) * g;
+        const float c3 = (parameters_.grDistK3a * gds + parameters_.grDistK3b * gds * g) * g;
+        const float d = c2 * v * v + c3 * v * v * v;
+        c.gdLp += grDistAlpha_ * (d - c.gdLp);
+        if (std::fabs(c.gdLp) < 1.0e-30f)
+            c.gdLp = 0.0f;
+        return v + (d - c.gdLp);
+    }
+
+    // The sample loop of the variant (two channels, switch on): per channel detector and
+    // ballistics coefficient sets, the threshold offset after the link and the hysteresis, the gain
+    // cell with G_c = GR * gr_scale, makeup + gain offset, GR distortion scale, drive scale.
+    void processBlockAnalog(float* const* channels, int numSamples)
+    {
+        tcDirty_ = true;
+        const bool grDist = parameters_.grDistEnabled != 0
+                            && (parameters_.grDistK2a != 0.0f || parameters_.grDistK2b != 0.0f
+                                || parameters_.grDistK3a != 0.0f || parameters_.grDistK3b != 0.0f);
+        const float thr0 = (float)kAnalog[0][0], thr1 = (float)kAnalog[1][0];
+        const float grs0 = (float)kAnalog[0][1], grs1 = (float)kAnalog[1][1];
+        const float gain0 = (float)kAnalog[0][2], gain1 = (float)kAnalog[1][2];
+        const float gds0 = (float)kAnalog[0][6], gds1 = (float)kAnalog[1][6];
+        const float ds0 = (float)kAnalog[0][7], ds1 = (float)kAnalog[1][7];
+        const float hs0 = (float)kAnalog[0][8], hs1 = (float)kAnalog[1][8];
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float x0 = channels[0][i] * inputGain_;
+            const float x1 = channels[1][i] * inputGain_;
+
+            loadTime(tcs_[0]);
+            const float d0 = detect(x0, 0);
+            loadTime(tcs_[1]);
+            const float d1 = detect(x1, 1);
+            const float level = link(d0, d1, 2);
+
+            float l0, l1;
+            if (parameters_.stereoLink == 2)
+            {
+                l0 = gainToDb(d0);
+                l1 = gainToDb(d1);
+            }
+            else
+            {
+                l0 = l1 = gainToDb(level);
+            }
+            if (parameters_.hysteresisDb > 0.0f)
+            {
+                l0 = hysteresisAn(channel_[0], l0, hs0);
+                l1 = hysteresisAn(channel_[1], l1, hs1);
+            }
+            loadTime(tcs_[0]);
+            processGain(targetGainReductionDb(l0 + thr0), 0, false);
+            loadTime(tcs_[1]);
+            processGain(targetGainReductionDb(l1 + thr1), 1, false);
+
+            const float ge0 = channel_[0].grDb * grs0;
+            const float ge1 = channel_[1].grDb * grs1;
+            const float gc0 = dbToGain(-ge0);
+            const float gc1 = dbToGain(-ge1);
+            const float post0 = -ge0 + parameters_.makeupDb + parameters_.outputGainDb + gain0
+                                + parameters_.autoMakeup * ge0;
+            const float post1 = -ge1 + parameters_.makeupDb + parameters_.outputGainDb + gain1
+                                + parameters_.autoMakeup * ge1;
+
+            float y0, y1;
+            if (grDist)
+            {
+                y0 = shape(gainCellAn(x0, gc0, channel_[0], ge0, gds0) * dbToGain(post0 + ge0), ds0);
+                y1 = shape(gainCellAn(x1, gc1, channel_[1], ge1, gds1) * dbToGain(post1 + ge1), ds1);
+            }
+            else
+            {
+                y0 = shape(x0 * dbToGain(post0), ds0);
+                y1 = shape(x1 * dbToGain(post1), ds1);
+            }
+            y0 = x0 * (1.0f - parameters_.mix) + y0 * parameters_.mix;
+            y1 = x1 * (1.0f - parameters_.mix) + y1 * parameters_.mix;
+
+            channels[0][i] = y0;
+            channels[1][i] = y1;
+
+            channel_[0].feedback = x0 * gc0;
+            channel_[1].feedback = x1 * gc1;
+            lastGainReductionDb_ = 0.5f * (ge0 + ge1);
+        }
+    }
+
+    void updateCoefficients()
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            anAtk_ = kAnalog[c][3];
+            anRel_ = kAnalog[c][4];
+            anDet_ = kAnalog[c][5];
+            updateTimeCoefficients();
+            saveTime(tcs_[c]);
+        }
+        anAtk_ = anRel_ = anDet_ = 1.0;
+        updateTimeCoefficients();
+        saveTime(tcShared_);
+        tcDirty_ = false;
+    }
+
+"""
+    block = (block.replace("@TABLE@", table).replace("@DECL@", "\n".join(decl))
+             .replace("@SAVE@", "\n".join(save)).replace("@LOAD@", "\n".join(load)))
+    text = _swap(text, "    void updateCoefficients()\n    {\n        attackCoeff_",
+                 block + "    void updateTimeCoefficients()\n    {\n        attackCoeff_")
+    # -- 5. members
+    text = _swap(text, "    Parameters parameters_;\n",
+                 "    Parameters parameters_;\n    double anAtk_ = 1.0, anRel_ = 1.0, anDet_ = 1.0;   // scales of the set being computed\n"
+                 "    TimeSet tcs_[2];        // coefficient sets of channel L and R\n"
+                 "    TimeSet tcShared_;      // the shared (single model) set\n"
+                 "    bool tcDirty_ = false;  // a channel's set is loaded\n")
+    # -- 6. dispatch
+    text = _swap(text, "        const int nc = std::min(numChannels, MaxChannels);\n",
+                 "        const int nc = std::min(numChannels, MaxChannels);\n"
+                 "        if (parameters_.analogStereo != 0 && nc > 1)\n"
+                 "        {\n"
+                 "            processBlockAnalog(channels, numSamples);\n"
+                 "            return;\n"
+                 "        }\n"
+                 "        loadSharedTime();\n")
+    return text
+
+
+def _snex_plain_release_step(s: int) -> str:
+    """Release of channel ``s`` for the plain (single behaviour) SNEX core, the per-channel form of
+    _SNEX_RELEASE_PLAIN (the analogue loop runs the two channels with different coefficient sets)."""
+    g, gf, gs, m = f"gr{s}", f"grFast{s}", f"grSlow{s}", f"mem{s}"
+    return f"""\tfloat releasePlain{s}(float t)
+\t{{
+\t\tif (releaseAuto > 0.5f)
+\t\t{{
+\t\t\tif (t > {g}) {{ {gf} = attackCoeff * {gf} + (1.0f - attackCoeff) * t; {gs} = attackCoeff * {gs} + (1.0f - attackCoeff) * t; }}
+\t\t\telse {{ {gf} = releaseFastCoeff * {gf} + (1.0f - releaseFastCoeff) * t; {gs} = releaseSlowCoeff * {gs} + (1.0f - releaseSlowCoeff) * t; }}
+\t\t\tif ({g} >= {m}) {m} = {g}; else {m} = releaseMemoryCoeff * {m} + (1.0f - releaseMemoryCoeff) * {g};
+\t\t\tfloat w = Math.min(Math.max(releaseAutoDepth * Math.pow(Math.min(Math.max({m}, 0.0f), 24.0f) / 12.0f, releaseAutoCurve), 0.0f), 1.0f);
+\t\t\treturn (1.0f - w) * {gf} + w * {gs};
+\t\t}}
+\t\tif (releaseDual > 0.5f)
+\t\t{{
+\t\t\tfloat total = {gf} + {gs};
+\t\t\tif (t > total)
+\t\t\t{{
+\t\t\t\t{gf} = attackCoeff * {gf} + (1.0f - attackCoeff) * t * releaseFastFraction;
+\t\t\t\t{gs} = attackCoeff * {gs} + (1.0f - attackCoeff) * t * (1.0f - releaseFastFraction);
+\t\t\t}}
+\t\t\telse
+\t\t\t{{
+\t\t\t\t{gf} = releaseFastCoeff * {gf} + (1.0f - releaseFastCoeff) * t * releaseFastFraction;
+\t\t\t\t{gs} = releaseSlowCoeff * {gs} + (1.0f - releaseSlowCoeff) * t * (1.0f - releaseFastFraction);
+\t\t\t}}
+\t\t\treturn {gf} + {gs};
+\t\t}}
+\t\tif (t > {g}) return attackCoeff * {g} + (1.0f - attackCoeff) * t;
+\t\tfloat rc = releaseCoeffFor({g});
+\t\treturn rc * {g} + (1.0f - rc) * t;
+\t}}
+
+"""
+
+
+def _snex_gain_cell_an(s: int) -> str:
+    return (f"\tfloat gainCellAn{s}(float x, float gc, float ge, float gds)\n\t{{\n"
+            "\t\tfloat g = ge > 0.0f ? ge : 0.0f;\n"
+            "\t\tfloat v = x * gc;\n"
+            "\t\tfloat c2 = (grDistK2a * gds + grDistK2b * gds * g) * g;\n"
+            "\t\tfloat c3 = (grDistK3a * gds + grDistK3b * gds * g) * g;\n"
+            "\t\tfloat d = c2 * v * v + c3 * v * v * v;\n"
+            f"\t\tgdLp{s} = gdLp{s} + gdAlpha * (d - gdLp{s});\n"
+            f"\t\tif ((gdLp{s} < 0.0f ? -gdLp{s} : gdLp{s}) < 0.000000000000000000000000000001f) gdLp{s} = 0.0f;\n"
+            f"\t\treturn v + (d - gdLp{s});\n\t}}\n\n")
+
+
+def _analog_snex(text: str, p: CompressorParams, info: Optional[dict[str, Any]]) -> str:
+    """Generated SNEX header text with the Analogue Stereo variant (see the block comment above)."""
+    ch = analog_channels(p)
+    if ch is None:
+        return text
+    ext = info is not None
+    # -- 1. comment of the switch member
+    text = _swap(text, "// runtime switch (parameter Analogue Stereo): flag only, the generated core is the single model",
+                 "// runtime switch (parameter Analogue Stereo): on renders the baked per-channel variant, off is the single model")
+    # -- 2. time coefficients take the scales of the set being computed (1.0 = unchanged)
+    text = _swap(text, "attackCoeff = Math.exp(-1.0f / Math.max(attackMs * 0.001f * (float)sr, 1.0f));",
+                 "attackCoeff = Math.exp(-1.0f / Math.max(attackMs * (float)anAtk * 0.001f * (float)sr, 1.0f));")
+    if ext:
+        text = _swap(text, "releaseCoeff = Math.exp(-1.0 / Math.max((double)releaseMs * 0.001 * sr, 1.0));",
+                     "releaseCoeff = Math.exp(-1.0 / Math.max((double)releaseMs * anRel * 0.001 * sr, 1.0));")
+    else:
+        text = _swap(text, "releaseCoeff = Math.exp(-1.0f / Math.max(releaseMs * 0.001f * (float)sr, 1.0f));",
+                     "releaseCoeff = Math.exp(-1.0f / Math.max(releaseMs * (float)anRel * 0.001f * (float)sr, 1.0f));")
+    for fld in ("Fast", "Slow", "Memory"):
+        text = _swap(text, f"release{fld}Ms * 0.001f * (float)sr", f"release{fld}Ms * (float)anRel * 0.001f * (float)sr")
+    text = _swap(text, "detectorReleaseMs * 0.001f * (float)sr", "detectorReleaseMs * (float)anDet * 0.001f * (float)sr")
+    text = _swap(text, "Math.max(10.0f * 0.001f * (float)sr, 1.0f)", "Math.max(10.0f * (float)anDet * 0.001f * (float)sr, 1.0f)")
+    if ext:
+        text = _swap(text, "holdSamples = Math.max(0.0f, holdMs * 0.001f * (float)sr);",
+                     "holdSamples = Math.max(0.0f, holdMs * (float)anRel * 0.001f * (float)sr);")
+        text = _swap(text, "relScale = (double)Math.max(releaseMs, 0.1f) / (double)Math.max(releaseMsRef, 0.1f);",
+                     "relScale = (double)Math.max(releaseMs, 0.1f) / (double)Math.max(releaseMsRef, 0.1f) * anRel;")
+        text = _swap(text, "double atk = (double)attackMs;", "double atk = (double)attackMs * anAtk;")
+        for i in (1, 2, 3):
+            text = _swap(text, f"Math.max(oCharge{i} * 0.001 * sr, 1.0)", f"Math.max(oCharge{i} * anAtk * 0.001 * sr, 1.0)")
+    else:
+        text = _swap(text, "float tau = releaseMs * (1.0f + releaseProgram * Math.min(gr / 12.0f, 3.0f));",
+                     "float tau = releaseMs * (float)anRel * (1.0f + releaseProgram * Math.min(gr / 12.0f, 3.0f));")
+    # -- 3. the shared update becomes updateCoeffsBase; updateCoeffs builds the sets
+    sets = _analog_sets(ext)
+    members = []
+    funcs = []
+    for suf in ("L", "R", "S"):
+        sv = []
+        ld = []
+        for stem, typ, fld, k in sets:
+            if stem == "holdSamples" and not ext:
+                continue        # the plain SNEX core has no hold
+            names = [stem] if not k else None
+            if k:       # SNEX has scalar members oAc0..3 / oAr0..3
+                names = [f"{'oAc' if stem == 'optoAc' else 'oAr'}{i}" for i in range(k)]
+            elif stem == "optoTr0":
+                names = ["oTr0"]
+            elif stem == "optoTa":
+                names = ["oTa"]
+            elif stem == "optoLin":
+                names = ["oLin"]
+            elif stem == "detectorReleaseCoeff":
+                names = ["detReleaseCoeff"]
+            elif stem == "releaseScale":
+                names = ["relScale"]
+            for nme in names:
+                tv = f"t{suf}_{nme}"
+                members.append(f"\t{typ} {tv} = {'0.0f' if typ == 'float' else '0.0'};")
+                sv.append(f"\t\t{tv} = {nme};")
+                ld.append(f"\t\t{nme} = {tv};")
+        funcs.append(f"\tvoid saveTime{suf}()\n\t{{\n" + "\n".join(sv) + "\n\t}\n")
+        funcs.append(f"\tvoid loadTime{suf}()\n\t{{\n" + "\n".join(ld) + "\n\t}\n")
+    consts = []
+    for side, c in zip(("L", "R"), ch):
+        for short, term in zip(_AN_SHORT, ANALOG_TERMS):
+            if short in ("Atk", "Rel", "Det"):
+                consts.append(f"\tdouble an{short}{side} = {_d(c[term])};")
+            else:
+                consts.append(f"\tfloat an{short}{side} = {_f(c[term])};")
+    gcell = _snex_gain_cell_an(0) + _snex_gain_cell_an(1)
+    plain_rel = "" if ext else _snex_plain_release_step(0) + _snex_plain_release_step(1)
+    rel0, rel1 = ("releaseStep0(t0)", "releaseStep1(t1)") if ext else ("releasePlain0(t0)", "releasePlain1(t1)")
+    proc = """\t// The sample loop of the variant (two channels, switch on): per channel detector and
+\t// ballistics coefficient sets, the threshold offset after the link and the hysteresis, the gain
+\t// cell with G_c = GR * gr_scale, makeup + gain offset, GR distortion scale, drive scale.
+\tvoid processSampleAn(float& out0, float& out1)
+\t{
+\t\tfloat x0 = out0 * inputGain;
+\t\tfloat x1 = out1 * inputGain;
+\t\ttcDirty = 1.0f;
+\t\tloadTimeL();
+\t\tfloat d0 = processDetector(topology > 0.5f ? fb0 : x0, 0);
+\t\tloadTimeR();
+\t\tfloat d1 = processDetector(topology > 0.5f ? fb1 : x1, 1);
+\t\tfloat level = d0 > d1 ? d0 : d1;
+\t\tbool independent = stereoLink > 1.5f && stereoLink < 2.5f;
+\t\tif (independent) { /* independent */ }
+\t\telse if (stereoLink > 2.5f) level = d0 + d1;
+\t\telse if (stereoLink > 0.5f) level = Math.sqrt(0.5f * (d0 * d0 + d1 * d1));
+\t\tfloat l0 = independent ? gainToDb(d0) : gainToDb(level);
+\t\tfloat l1 = independent ? gainToDb(d1) : l0;
+\t\tif (hysteresisDb > 0.0f)
+\t\t{
+\t\t\tfloat hh0 = 0.5f * (hysteresisDb * anHysL);
+\t\t\tfloat hh1 = 0.5f * (hysteresisDb * anHysR);
+\t\t\tif (hystInit < 0.5f) { hyst0 = l0; hyst1 = l1; hystInit = 1.0f; }
+\t\t\telse
+\t\t\t{
+\t\t\t\thyst0 = Math.min(Math.max(hyst0, l0 - hh0), l0 + hh0);
+\t\t\t\thyst1 = Math.min(Math.max(hyst1, l1 - hh1), l1 + hh1);
+\t\t\t}
+\t\t\tl0 = hyst0;
+\t\t\tl1 = hyst1;
+\t\t}
+\t\tfloat t0 = targetGrDb(l0 + anThrL);
+\t\tfloat t1 = targetGrDb(l1 + anThrR);
+\t\tloadTimeL();
+\t\tgr0 = @REL0@;
+\t\tloadTimeR();
+\t\tgr1 = @REL1@;
+\t\tfloat ge0 = gr0 * anGrsL;
+\t\tfloat ge1 = gr1 * anGrsR;
+\t\tgeOut0 = ge0;
+\t\tgeOut1 = ge1;
+\t\tfloat gc0 = dbToGain(-ge0);
+\t\tfloat gc1 = dbToGain(-ge1);
+\t\tfloat y0 = x0 * dbToGain(-ge0 + makeupDb + anGainL + autoMakeup * ge0);
+\t\tfloat y1 = x1 * dbToGain(-ge1 + makeupDb + anGainR + autoMakeup * ge1);
+\t\tif (grDistEnabled > 0.5f && (grDistK2a != 0.0f || grDistK2b != 0.0f || grDistK3a != 0.0f || grDistK3b != 0.0f))
+\t\t{
+\t\t\ty0 = gainCellAn0(x0, gc0, ge0, anGdsL) * dbToGain(makeupDb + anGainL + autoMakeup * ge0);
+\t\t\ty1 = gainCellAn1(x1, gc1, ge1, anGdsR) * dbToGain(makeupDb + anGainR + autoMakeup * ge1);
+\t\t}
+\t\tif (outputDrive > 0.001f)
+\t\t{
+\t\t\tfloat dr0 = outputDrive * anDrvL;
+\t\t\tfloat dr1 = outputDrive * anDrvR;
+\t\t\ty0 = Math.tanh(dr0 * y0) / Math.tanh(dr0);
+\t\t\ty1 = Math.tanh(dr1 * y1) / Math.tanh(dr1);
+\t\t}
+\t\tfb0 = x0 * gc0; fb1 = x1 * gc1;
+\t\tout0 = x0 * (1.0f - mix) + y0 * mix;
+\t\tout1 = x1 * (1.0f - mix) + y1 * mix;
+\t}
+
+""".replace("@REL0@", rel0).replace("@REL1@", rel1)
+    wrapper = """\t// Coefficient sets: the shared update runs once per channel with that channel's scales (the
+\t// result is saved), then once unscaled (the single model).
+\tvoid updateCoeffs()
+\t{
+\t\tanAtk = anAtkL; anRel = anRelL; anDet = anDetL;
+\t\tupdateCoeffsBase();
+\t\tsaveTimeL();
+\t\tanAtk = anAtkR; anRel = anRelR; anDet = anDetR;
+\t\tupdateCoeffsBase();
+\t\tsaveTimeR();
+\t\tanAtk = 1.0; anRel = 1.0; anDet = 1.0;
+\t\tupdateCoeffsBase();
+\t\tsaveTimeS();
+\t\ttcDirty = 0.0f;
+\t}
+
+"""
+    decl = ("\t// ---- Analogue Stereo (component-tolerance L/R variant): baked offsets, channel L / R ----\n"
+            + "\n".join(consts) + "\n"
+            "\tdouble anAtk = 1.0;     // scales of the coefficient set being computed\n"
+            "\tdouble anRel = 1.0;\n\tdouble anDet = 1.0;\n"
+            "\tfloat tcDirty = 0.0f;   // a channel's set is loaded\n"
+            "\tfloat geOut0 = 0.0f;    // the GR the gain cell applies (GR * gr scale), per channel\n"
+            "\tfloat geOut1 = 0.0f;\n" + "\n".join(members) + "\n")
+    text = _swap(text, "\tfloat gdLp1 = 0.0f;\n", "\tfloat gdLp1 = 0.0f;\n" + decl)
+    text = _swap(text, "\tvoid updateCoeffs()\n\t{\n",
+                 wrapper + "\n".join(funcs) + "\n\tvoid updateCoeffsBase()\n\t{\n")
+    # -- 4. the variant's loop and the dispatch
+    text = _swap(text, "\tvoid processSample(float& out0, float& out1, bool stereo)\n\t{\n",
+                 gcell + plain_rel + proc
+                 + "\tvoid processSample(float& out0, float& out1, bool stereo)\n\t{\n"
+                 "\t\tif (stereo && analogStereo > 0.5f)\n\t\t{\n\t\t\tprocessSampleAn(out0, out1);\n\t\t\treturn;\n\t\t}\n"
+                 "\t\tif (tcDirty > 0.5f)\n\t\t{\n\t\t\tloadTimeS();\n\t\t\ttcDirty = 0.0f;\n\t\t}\n")
+    text = _swap(text, "\t\tfb0 = x0 * gc0; fb1 = x1 * gc1;\n\t\tout0 = x0 * (1.0f - mix) + y0 * mix;\n\t\tif (stereo)",
+                 "\t\tfb0 = x0 * gc0; fb1 = x1 * gc1;\n\t\tgeOut0 = gr0;\n\t\tgeOut1 = gr1;\n\t\tout0 = x0 * (1.0f - mix) + y0 * mix;\n\t\tif (stereo)")
+    return text
+
+
 def generate_cpp_header(p: CompressorParams, name: str = "UniversalCompressor",
                         parametric: bool = False, profile: str = "clone") -> str:
     _refuse_unsupported(p)
@@ -649,6 +1159,7 @@ struct BiquadSettings
     float grDistK3a = {_f(_gd[2])};
     float grDistK3b = {_f(_gd[3])};
     float grDistDcHz = {_f(p.gr_dist_dc_hz)};
+    int analogStereo = {1 if p.analog_stereo else 0};   // runtime switch (parameter Analogue Stereo), see setAnalogStereo
     float outputDrive = {_f(p.output_drive)};
     float clipLevel = {_f(p.clip_level)};
     float inputGainDb = {_f(p.input_gain_db)};
@@ -724,6 +1235,10 @@ public:
     void setTopology(int v) {{ parameters_.topology = v == 0 ? 0 : 1; }}
     // Stereo link: 0 max, 1 mean (RMS of the channels), 2 independent, 3 sum.
     void setStereoLink(int v) {{ parameters_.stereoLink = std::clamp(v, 0, 3); }}
+    // Analogue Stereo switch (0 off / 1 on). This generated core is the single (shared) model: it
+    // keeps the flag but does not render the per-channel component-tolerance variant; that is
+    // done by the CompLens runtime node (CompLensCore.h, node format version 5).
+    void setAnalogStereo(int v) {{ parameters_.analogStereo = v == 0 ? 0 : 1; }}
     // GR distortion toggle (0 off / 1 on). A change clears the DC tracker (no stale offset).
     void setGrDistortion(int v)
     {{
@@ -1227,7 +1742,8 @@ private:
 }};
 }} // namespace complens
 """
-    return _ext_precision_cpp(text) if info is not None else text
+    text = _ext_precision_cpp(text) if info is not None else text
+    return _analog_cpp(text, p, info) if p.analog_offsets else text
 
 
 def _snex_target_body(use_curve: bool) -> str:
@@ -1264,6 +1780,7 @@ _SNEX_FIELD = {
     "input_gain_db": "inputGainDb",
     "release_behaviour": "releaseBehaviour",
     "gr_dist_enabled": "grDistEnabled",
+    "analog_stereo": "analogStereo",
 }
 
 
@@ -1721,6 +2238,7 @@ template <int NV> struct universal_compressor
 \tfloat grDistK3a = {_f(_gd[2])};
 \tfloat grDistK3b = {_f(_gd[3])};
 \tfloat grDistDcHz = {_f(p.gr_dist_dc_hz)};
+\tfloat analogStereo = {1.0 if p.analog_stereo else 0.0};   // runtime switch (parameter Analogue Stereo): flag only, the generated core is the single model
 \tfloat gdAlpha = 0.0f;
 \tfloat hyst0 = 0.0f;
 \tfloat hyst1 = 0.0f;
@@ -2012,7 +2530,8 @@ template <int NV> struct universal_compressor
 {ext_methods}{_snex_set_parameter(specs, info is not None)}
 }};
 """
-    return _ext_precision_snex(text) if info is not None else text
+    text = _ext_precision_snex(text) if info is not None else text
+    return _analog_snex(text, p, info) if p.analog_offsets else text
 
 
 def generate_network_xml(p: CompressorParams, node_name: str = "universal_compressor",
@@ -2080,6 +2599,15 @@ def write_hise_export(p: CompressorParams, out_dir: str | Path,
             "Default: " + info["labels"][info["default"]] + "\n" + names + "\n"
             "In the scriptnode CompLens node (node.json) the same selector is called\n"
             "Release Type (parameter 13); there Release stays the release time in ms.\n")
+    if p.analog_offsets:
+        an_note = ("the per-channel component-tolerance variant: the generated SNEX / C++ cores carry the baked\n"
+                   "L / R offsets (channel 0 = L, channel 1 = R, a mono stream uses none) and render the variant\n"
+                   "while the switch is on; off is the single model. The CompLens scriptnode node (node format\n"
+                   "version 5) renders it as well, it is parameter 15 there.")
+    else:
+        an_note = ("the per-channel component-tolerance variant. This model has no offsets, so the generated\n"
+                   "SNEX / C++ cores keep the flag only (they are the single model); the CompLens scriptnode\n"
+                   "node (node format version 5) renders the variant, it is parameter 15 there.")
     param_lines = "\n".join(
         f"{i} {s.id} ({s.minimum:g}..{s.maximum:g}, default "
         f"{(0.0 if abs(s.default) < 1e-9 else s.default):g})"
@@ -2106,8 +2634,10 @@ Parameter order in the network XML must match setParameter<P> in the header:
 Stereo Link values (SNEX and C++ headers): 0 max, 1 mean, 2 independent, 3 sum. The scriptnode
 CompLens node (node.json) uses its own order: 0 max, 1 mean, 2 sum, 3 independent. The default
 is the fitted link ({p.stereo_link}).
-GR Distortion (0 off / 1 on, appended as the last parameter): the gain-reduction distortion of
-the model, default {'on' if p.gr_dist_enabled else 'off'}. In the scriptnode node it is parameter 14.
+GR Distortion (0 off / 1 on, appended after the other parameters): the gain-reduction distortion
+of the model, default {'on' if p.gr_dist_enabled else 'off'}. In the scriptnode node it is parameter 14.
+Analogue Stereo (0 off / 1 on, appended as the last parameter, default {'on' if p.analog_stereo else 'off'}):
+{an_note}
 hysteresis: {p.hysteresis_db:.3f} dB (baked play operator on the detector level, no control).
 
 Native C++ path

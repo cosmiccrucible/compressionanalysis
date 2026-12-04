@@ -214,10 +214,21 @@ class CompressorParams:
     gr_dist_k2: list[float] = field(default_factory=lambda: [0.0, 0.0])
     gr_dist_k3: list[float] = field(default_factory=lambda: [0.0, 0.0])
     gr_dist_dc_hz: float = 5.0
+    # Analogue Stereo (Revision 9): per-channel component-tolerance variant. ``analog_stereo`` is
+    # the default of the runtime switch (off); ``analog_tolerance`` (0 = no variant) and
+    # ``analog_seed`` record how ``analog_offsets`` was made (complens/analog_stereo.py);
+    # ``analog_offsets`` = {"L": {...}, "R": {...}} with the nine terms of ANALOG_TERMS (empty =
+    # no variant). With the switch off, or without offsets, the output is bit-identical to a model
+    # without these fields. Channel 0 of a stream of 2 or more channels is L, channel 1 is R.
+    analog_stereo: bool = False
+    analog_tolerance: float = 0.0
+    analog_seed: int = 0
+    analog_offsets: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.release_behaviours or self.release_default:
             validate_release_behaviours(self)
+        validate_analog_offsets(self.analog_offsets)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -657,6 +668,123 @@ def gr_dist_dc_alpha(dc_hz: float, sample_rate: float) -> float:
 
 
 # ---------------------------------------------------------------------------
+# analogue stereo (component-tolerance L/R variant)
+# ---------------------------------------------------------------------------
+
+# The nine per-channel terms of ``analog_offsets`` (see CompressorParams and
+# complens/analog_stereo.py). threshold_db and gain_db are offsets in dB (neutral 0), the others
+# are factors (neutral 1).
+ANALOG_TERMS = ("threshold_db", "gr_scale", "gain_db", "attack_scale", "release_scale",
+                "detector_scale", "gr_dist_scale", "drive_scale", "hyst_scale")
+ANALOG_NEUTRAL = {"threshold_db": 0.0, "gr_scale": 1.0, "gain_db": 0.0, "attack_scale": 1.0,
+                  "release_scale": 1.0, "detector_scale": 1.0, "gr_dist_scale": 1.0,
+                  "drive_scale": 1.0, "hyst_scale": 1.0}
+ANALOG_DB_TERMS = ("threshold_db", "gain_db")
+
+
+def validate_analog_offsets(offsets: Any) -> None:
+    """Raise ValueError unless ``offsets`` is {} or {"L": {...}, "R": {...}} with known, finite
+    terms (missing terms are neutral; a factor must be > 0)."""
+    if not isinstance(offsets, dict):
+        raise ValueError("analog_offsets must be a dict {'L': {...}, 'R': {...}}")
+    if not offsets:
+        return
+    if set(offsets) != {"L", "R"}:
+        raise ValueError("analog_offsets must have exactly the keys 'L' and 'R'")
+    for side, terms in offsets.items():
+        if not isinstance(terms, dict):
+            raise ValueError(f"analog_offsets[{side!r}] must be a dict")
+        for k, v in terms.items():
+            if k not in ANALOG_NEUTRAL:
+                raise ValueError(f"analog_offsets[{side!r}]: unknown term {k!r}")
+            if not _is_number(v):
+                raise ValueError(f"analog_offsets[{side!r}][{k!r}] must be a finite number")
+            if k not in ANALOG_DB_TERMS and float(v) <= 0.0:
+                raise ValueError(f"analog_offsets[{side!r}][{k!r}] must be > 0")
+
+
+def analog_channels(p: CompressorParams) -> Optional[list[dict[str, float]]]:
+    """[L, R] dicts with all nine terms (missing = neutral), or None when the model has no offsets."""
+    if not p.analog_offsets:
+        return None
+    return [{k: float(p.analog_offsets[side].get(k, ANALOG_NEUTRAL[k])) for k in ANALOG_TERMS}
+            for side in ("L", "R")]
+
+
+def analog_scaled_params(p: CompressorParams, off: dict[str, float]) -> CompressorParams:
+    """Single-behaviour model ``p`` with the ballistics of one channel of the analogue variant:
+    every attack-type time (attack_ms, opto_charge_ms) scaled by attack_scale, every release-type
+    time (release_ms, release_taus_ms tau values, release_fast_ms, release_slow_ms,
+    release_memory_ms, hold_ms, opto_release_ms) by release_scale, the linear release rates
+    (release_lin_db_s, opto_lin_db_s) divided by it, and the detector times (rms_window_ms,
+    detector_release_ms) scaled by detector_scale."""
+    a = float(off["attack_scale"])
+    r = float(off["release_scale"])
+    d = float(off["detector_scale"])
+    return dataclasses.replace(
+        p,
+        attack_ms=p.attack_ms * a,
+        opto_charge_ms=[float(v) * a for v in p.opto_charge_ms],
+        release_ms=p.release_ms * r,
+        release_taus_ms=[[float(g), float(t) * r] for g, t in p.release_taus_ms],
+        release_fast_ms=p.release_fast_ms * r,
+        release_slow_ms=p.release_slow_ms * r,
+        release_memory_ms=p.release_memory_ms * r,
+        hold_ms=p.hold_ms * r,
+        opto_release_ms=[float(v) * r for v in p.opto_release_ms],
+        release_lin_db_s=p.release_lin_db_s / r,
+        opto_lin_db_s=p.opto_lin_db_s / r,
+        rms_window_ms=p.rms_window_ms * d,
+        detector_release_ms=p.detector_release_ms * d)
+
+
+class _Coefs:
+    """Time-dependent coefficients of one channel: the shared set, or the set of one channel of
+    the analogue variant. ``opto_args`` (when the release mode is opto) is the tail of the
+    ``opto_step`` call: (w, ac, ar, tr0, dose, wref, ext, use_max, lin)."""
+    __slots__ = ("p", "sr", "attack_coeff", "release_coeff", "release_lin_step",
+                 "release_fast_coeff", "release_slow_coeff", "release_memory_coeff", "rms_alpha",
+                 "peak_release", "hold_samples", "opto_args")
+
+    def tau_ms(self, gr_db: float) -> float:
+        p = self.p
+        if p.release_mode == "program" and p.release_taus_ms:
+            xs = np.asarray([x[0] for x in p.release_taus_ms], dtype=np.float64)
+            ys = np.asarray([x[1] for x in p.release_taus_ms], dtype=np.float64)
+            return float(np.interp(gr_db, xs, ys, left=ys[0], right=ys[-1]))
+        return p.release_ms
+
+    def release_coeff_for(self, gr_db: float) -> float:
+        if self.p.release_mode != "program" or not self.p.release_taus_ms:
+            return self.release_coeff
+        tau = max(self.tau_ms(gr_db) * 0.001 * self.sr, 1.0)
+        return math.exp(-1.0 / tau)
+
+
+def _build_coefs(p: CompressorParams, sr: float) -> _Coefs:
+    """Coefficients of a single-behaviour model at ``sr`` (the formulas of the shared set)."""
+    c = _Coefs()
+    c.p = p
+    c.sr = sr
+    c.attack_coeff = math.exp(-1.0 / max(p.attack_ms * 0.001 * sr, 1.0))
+    c.release_coeff = math.exp(-1.0 / max(p.release_ms * 0.001 * sr, 1.0))
+    # Linear release rate per sample (dB). Single and program modes only.
+    c.release_lin_step = max(0.0, float(p.release_lin_db_s)) / sr
+    c.release_fast_coeff = math.exp(-1.0 / max(p.release_fast_ms * 0.001 * sr, 1.0))
+    c.release_slow_coeff = math.exp(-1.0 / max(p.release_slow_ms * 0.001 * sr, 1.0))
+    c.release_memory_coeff = math.exp(-1.0 / max(p.release_memory_ms * 0.001 * sr, 1.0))
+    c.rms_alpha = math.exp(-1.0 / max(p.rms_window_ms * 0.001 * sr, 1.0))
+    c.peak_release = math.exp(-1.0 / max(p.detector_release_ms * 0.001 * sr, 1.0))
+    c.hold_samples = max(0.0, p.hold_ms * 0.001 * sr)
+    c.opto_args = None
+    if p.release_mode == "opto":
+        w, ac, ar, tr0, dose, wref = opto_coeffs(p, sr)
+        c.opto_args = (w, ac, ar, tr0, dose, wref, opto_ext(p, sr), p.opto_combine == "max",
+                       max(0.0, float(p.opto_lin_db_s)) / sr)
+    return c
+
+
+# ---------------------------------------------------------------------------
 # compressor
 # ---------------------------------------------------------------------------
 
@@ -670,6 +798,7 @@ class UniversalCompressor:
         self.sr = sample_rate
         self.channels = channels
         self._gd_on = bool(params.gr_dist_enabled)
+        self._an_on = bool(params.analog_stereo)
         self.filters: list[list[Biquad]] = []
         for _ in range(channels):
             self.filters.append([Biquad(BiquadSpec(**f), sample_rate) for f in params.sidechain_filters])
@@ -701,38 +830,86 @@ class UniversalCompressor:
 
     def _update_coeffs(self) -> None:
         p = self.p
-        self.attack_coeff = math.exp(-1.0 / max(p.attack_ms * 0.001 * self.sr, 1.0))
+        c = _build_coefs(p, self.sr)
+        self.attack_coeff = c.attack_coeff
         if p.release_mode == "program" and p.release_taus_ms:
             self.release_curve = np.asarray(p.release_taus_ms, dtype=np.float64)
-            self.release_coeff = math.exp(-1.0 / max(p.release_ms * 0.001 * self.sr, 1.0))
-        else:
-            self.release_coeff = math.exp(-1.0 / max(p.release_ms * 0.001 * self.sr, 1.0))
-        # Linear release rate per sample (dB). Single and program modes only.
-        self.release_lin_step = max(0.0, float(p.release_lin_db_s)) / self.sr
-        self.release_fast_coeff = math.exp(-1.0 / max(p.release_fast_ms * 0.001 * self.sr, 1.0))
-        self.release_slow_coeff = math.exp(-1.0 / max(p.release_slow_ms * 0.001 * self.sr, 1.0))
-        self.release_memory_coeff = math.exp(-1.0 / max(p.release_memory_ms * 0.001 * self.sr, 1.0))
+        self.release_coeff = c.release_coeff
+        self.release_lin_step = c.release_lin_step
+        self.release_fast_coeff = c.release_fast_coeff
+        self.release_slow_coeff = c.release_slow_coeff
+        self.release_memory_coeff = c.release_memory_coeff
         self.opto = p.release_mode == "opto"
         if self.opto:
             (self.opto_w, self.opto_ac, self.opto_ar, self.opto_tr0,
-             self.opto_dose, self.opto_wref) = opto_coeffs(p, self.sr)
-            self.opto_ext = opto_ext(p, self.sr)
-            self.opto_max = p.opto_combine == "max"
-            self.opto_lin = max(0.0, float(p.opto_lin_db_s)) / self.sr
+             self.opto_dose, self.opto_wref, self.opto_ext, self.opto_max,
+             self.opto_lin) = c.opto_args
             if len(self.opto_y[0]) != len(self.opto_w):
                 self.opto_y = [[0.0] * len(self.opto_w) for _ in range(self.channels)]
         self.release_fast_fraction = float(np.clip(p.release_fast_fraction, 0.0, 1.0))
         self.release_auto_depth = float(np.clip(p.release_auto_depth, 0.0, 1.0))
         self.release_auto_curve = max(0.05, float(p.release_auto_curve))
-        self.rms_alpha = math.exp(-1.0 / max(p.rms_window_ms * 0.001 * self.sr, 1.0))
-        self.peak_release = math.exp(-1.0 / max(p.detector_release_ms * 0.001 * self.sr, 1.0))
-        self.hold_samples = max(0.0, p.hold_ms * 0.001 * self.sr)
+        self.rms_alpha = c.rms_alpha
+        self.peak_release = c.peak_release
+        self.hold_samples = c.hold_samples
         self.input_gain = db_to_lin(p.input_gain_db)
         self.makeup = db_to_lin(p.makeup_db + p.output_gain_db)
         self.auto_makeup = float(p.auto_makeup)
         self.hyst_db = max(0.0, float(p.hysteresis_db))
         self.gd_coeffs = gr_dist_coeffs(p)
         self.gd_alpha = gr_dist_dc_alpha(float(p.gr_dist_dc_hz), self.sr)
+        # Analogue Stereo: the offsets of channels 0 / 1 and their ballistics coefficient sets,
+        # only while the switch is on, the model has offsets and the stream has 2+ channels.
+        cfg = analog_channels(self.model) if (self._an_on and self.channels >= 2) else None
+        self._an_cfg = cfg
+        self._an_coefs = ([_build_coefs(analog_scaled_params(p, off), self.sr) for off in cfg]
+                          if cfg else None)
+
+    # ---- Analogue Stereo switch (runtime parameter "Analogue Stereo") --------
+
+    @property
+    def analog_stereo_on(self) -> bool:
+        """The runtime Analogue Stereo switch (default: the model's ``analog_stereo``)."""
+        return self._an_on
+
+    def set_analog_stereo(self, enabled: bool) -> None:
+        """Switch the per-channel component-tolerance variant on or off at run time (a change
+        rebuilds the ballistics coefficients; the channel states carry over)."""
+        enabled = bool(enabled)
+        if enabled != self._an_on:
+            self._an_on = enabled
+            self._update_coeffs()
+
+    def analog_active(self) -> bool:
+        """The variant renders: switch on, the model has offsets and the stream has 2+ channels."""
+        return self._an_cfg is not None
+
+    def _shared_coefs(self) -> _Coefs:
+        """Snapshot of the shared coefficient attributes (the unscaled set)."""
+        c = _Coefs()
+        c.p = self.p
+        c.sr = self.sr
+        c.attack_coeff = self.attack_coeff
+        c.release_coeff = self.release_coeff
+        c.release_lin_step = self.release_lin_step
+        c.release_fast_coeff = self.release_fast_coeff
+        c.release_slow_coeff = self.release_slow_coeff
+        c.release_memory_coeff = self.release_memory_coeff
+        c.rms_alpha = self.rms_alpha
+        c.peak_release = self.peak_release
+        c.hold_samples = self.hold_samples
+        c.opto_args = ((self.opto_w, self.opto_ac, self.opto_ar, self.opto_tr0, self.opto_dose,
+                        self.opto_wref, self.opto_ext, self.opto_max, self.opto_lin)
+                       if self.opto else None)
+        return c
+
+    def _coefs_for(self, ch: int) -> list[_Coefs]:
+        """Coefficient set of each channel: the analogue sets for channels 0 / 1 when the variant
+        renders, the shared set otherwise."""
+        shared = self._shared_coefs()
+        if self._an_coefs is None:
+            return [shared] * ch
+        return [self._an_coefs[c] if c < 2 else shared for c in range(ch)]
 
     # ---- GR distortion toggle (runtime parameter "GR Distortion") ----------
 
@@ -756,6 +933,7 @@ class UniversalCompressor:
     def set_params(self, p: CompressorParams) -> None:
         self.model = p
         self.set_gr_dist(p.gr_dist_enabled)
+        self._an_on = bool(p.analog_stereo)
         if p.release_behaviours:
             if self.behaviour not in p.release_behaviours:
                 self.behaviour = default_behaviour(p)
@@ -821,9 +999,12 @@ class UniversalCompressor:
         tau = max(self._release_tau_ms(gr_db) * 0.001 * self.sr, 1.0)
         return math.exp(-1.0 / tau)
 
-    def _detector_value(self, x: float, ch: int) -> float:
+    def _detector_value(self, x: float, ch: int, co: Optional[_Coefs] = None) -> float:
+        """Detector of channel ``ch`` with the coefficient set ``co`` (default: the shared one)."""
+        rms_alpha = self.rms_alpha if co is None else co.rms_alpha
+        peak_release = self.peak_release if co is None else co.peak_release
         if self.p.detector == "rms":
-            self.rms_state[ch] = self.rms_alpha * self.rms_state[ch] + (1.0 - self.rms_alpha) * x * x
+            self.rms_state[ch] = rms_alpha * self.rms_state[ch] + (1.0 - rms_alpha) * x * x
             return math.sqrt(max(self.rms_state[ch], 0.0))
         # Peak rectifier with a short hold/release. Without this the raw |x|
         # waveform modulates the gain computer at twice the carrier frequency,
@@ -832,7 +1013,7 @@ class UniversalCompressor:
         if v >= self.det_state[ch]:
             self.det_state[ch] = v
         else:
-            self.det_state[ch] = self.peak_release * self.det_state[ch] + (1.0 - self.peak_release) * v
+            self.det_state[ch] = peak_release * self.det_state[ch] + (1.0 - peak_release) * v
         return self.det_state[ch]
 
     def _filter_sc(self, x: float, ch: int) -> float:
@@ -850,10 +1031,10 @@ class UniversalCompressor:
             return float(np.sqrt(np.mean(values * values)))
         return float(np.max(values))
 
-    def _shape(self, x: float) -> float:
+    def _shape(self, x: float, drive_scale: float = 1.0) -> float:
         p = self.p
         if p.output_stage == "tanh":
-            d = max(p.output_drive, 1e-3)
+            d = max(p.output_drive * drive_scale, 1e-3)
             return float(math.tanh(d * x) / max(math.tanh(d), EPS))
         if p.output_stage == "clip":
             c = max(p.clip_level, EPS)
@@ -911,31 +1092,46 @@ class UniversalCompressor:
         f0 = self.filters[0]
         f1 = self.filters[1] if self.channels > 1 else self.filters[0]
         f0n = len(f0)
+        # Per-channel coefficient sets: the shared set for both channels, or (Analogue Stereo)
+        # the sets of channel L and R.
+        co = self._coefs_for(ch)
+        co0 = co[0]
+        co1 = co[1] if ch > 1 else co0
         opto = self.opto
         if opto:
             oy0 = list(self.opto_y[0])
             oy1 = list(self.opto_y[1]) if ch > 1 else oy0
-            ow, oac, oar = self.opto_w, self.opto_ac, self.opto_ar
-            otr0, odose, owref = self.opto_tr0, self.opto_dose, self.opto_wref
-            oext = self.opto_ext
-            omax = self.opto_max
-            olin = self.opto_lin
+            oa0 = co0.opto_args
+            oa1 = co1.opto_args
 
-        attack = self.attack_coeff
-        one_minus_attack = 1.0 - attack
-        release = self.release_coeff
-        rel_lin = self.release_lin_step
-        rel_fast = self.release_fast_coeff
-        rel_slow = self.release_slow_coeff
-        rel_mem = self.release_memory_coeff
+        attack0 = co0.attack_coeff
+        one_minus_attack0 = 1.0 - attack0
+        attack1 = co1.attack_coeff
+        one_minus_attack1 = 1.0 - attack1
+        release0 = co0.release_coeff
+        release1 = co1.release_coeff
+        rel_lin0 = co0.release_lin_step
+        rel_lin1 = co1.release_lin_step
+        rel_fast0 = co0.release_fast_coeff
+        rel_fast1 = co1.release_fast_coeff
+        rel_slow0 = co0.release_slow_coeff
+        rel_slow1 = co1.release_slow_coeff
+        rel_mem0 = co0.release_memory_coeff
+        rel_mem1 = co1.release_memory_coeff
         auto_depth = self.release_auto_depth
         auto_curve = self.release_auto_curve
         frac = self.release_fast_fraction
-        hold_samples = self.hold_samples
-        rms_alpha = self.rms_alpha
-        one_minus_rms = 1.0 - rms_alpha
-        peak_release = self.peak_release
-        one_minus_peak = 1.0 - peak_release
+        hold_samples0 = co0.hold_samples
+        hold_samples1 = co1.hold_samples
+        rms_alpha0 = co0.rms_alpha
+        one_minus_rms0 = 1.0 - rms_alpha0
+        rms_alpha1 = co1.rms_alpha
+        one_minus_rms1 = 1.0 - rms_alpha1
+        peak_release0 = co0.peak_release
+        one_minus_peak0 = 1.0 - peak_release0
+        peak_release1 = co1.peak_release
+        one_minus_peak1 = 1.0 - peak_release1
+        program = p.release_mode == "program" and bool(p.release_taus_ms)
         input_gain = self.input_gain
         makeup_db = p.makeup_db + p.output_gain_db
         auto_makeup = p.auto_makeup
@@ -954,12 +1150,33 @@ class UniversalCompressor:
         hy0 = float(self.hyst_level[0])
         hy1 = float(self.hyst_level[1]) if ch > 1 else hy0
         hy_init = self.hyst_init
+        # Analogue Stereo terms of channel L / R (neutral when the variant does not render).
+        an_cfg = self._an_cfg
+        an = an_cfg is not None
+        t0 = an_cfg[0] if an else ANALOG_NEUTRAL
+        t1 = an_cfg[1] if an else ANALOG_NEUTRAL
+        thr0 = t0["threshold_db"]
+        thr1 = t1["threshold_db"]
+        grs0 = t0["gr_scale"]
+        grs1 = t1["gr_scale"]
+        makeup_db0 = makeup_db + t0["gain_db"]
+        makeup_db1 = makeup_db + t1["gain_db"]
+        ds0 = t0["drive_scale"]
+        ds1 = t1["drive_scale"]
+        half_h0 = 0.5 * (hyst * t0["hyst_scale"])
+        half_h1 = 0.5 * (hyst * t1["hyst_scale"])
         gd = self._gd_enabled()
         if gd:
             k2a, k2b, k3a, k3b = self.gd_coeffs
+            gds0 = t0["gr_dist_scale"]
+            gds1 = t1["gr_dist_scale"]
+            k2a0, k2b0, k3a0, k3b0 = k2a * gds0, k2b * gds0, k3a * gds0, k3b * gds0
+            k2a1, k2b1, k3a1, k3b1 = k2a * gds1, k2b * gds1, k3a * gds1, k3b * gds1
             gd_a = self.gd_alpha
             lp0 = float(self.gd_lp[0])
             lp1 = float(self.gd_lp[1]) if ch > 1 else lp0
+        ge0 = gr0 * grs0
+        ge1 = gr1 * grs1
 
         def _lookup_db(ldb: float) -> float:
             u = (ldb - lut_lo) * inv_step
@@ -992,28 +1209,55 @@ class UniversalCompressor:
             # detector
             v0 = abs(s0)
             if is_rms:
-                rms0 = rms_alpha * rms0 + one_minus_rms * s0 * s0
+                rms0 = rms_alpha0 * rms0 + one_minus_rms0 * s0 * s0
                 d0 = math.sqrt(max(rms0, 0.0))
             elif v0 >= det0:
                 det0 = v0
                 d0 = det0
             else:
-                det0 = peak_release * det0 + one_minus_peak * v0
+                det0 = peak_release0 * det0 + one_minus_peak0 * v0
                 d0 = det0
             if ch > 1:
                 v1 = abs(s1)
                 if is_rms:
-                    rms1 = rms_alpha * rms1 + one_minus_rms * s1 * s1
+                    rms1 = rms_alpha1 * rms1 + one_minus_rms1 * s1 * s1
                     d1 = math.sqrt(max(rms1, 0.0))
                 elif v1 >= det1:
                     det1 = v1
                     d1 = det1
                 else:
-                    det1 = peak_release * det1 + one_minus_peak * v1
+                    det1 = peak_release1 * det1 + one_minus_peak1 * v1
                     d1 = det1
             else:
                 d1 = d0
-            if hyst > 0.0:
+            if an:
+                # Analogue Stereo: per-channel level after the link, the hysteresis of the
+                # channel (hyst_scale) and the threshold offset, then the gain computer.
+                if independent:
+                    l0 = 20.0 * math.log10(d0) if d0 > 1e-9 else -180.0
+                    l1 = 20.0 * math.log10(d1) if d1 > 1e-9 else -180.0
+                else:
+                    if mode_link == "sum":
+                        level = d0 + d1
+                    elif mode_link == "mean":
+                        level = math.sqrt(0.5 * (d0 * d0 + d1 * d1))
+                    else:
+                        level = d0 if d0 >= d1 else d1
+                    l0 = 20.0 * math.log10(level) if level > 1e-9 else -180.0
+                    l1 = l0
+                if hyst > 0.0:
+                    if not hy_init:
+                        hy0 = l0
+                        hy1 = l1
+                        hy_init = True
+                    else:
+                        hy0 = min(max(hy0, l0 - half_h0), l0 + half_h0)
+                        hy1 = min(max(hy1, l1 - half_h1), l1 + half_h1)
+                    l0 = hy0
+                    l1 = hy1
+                tgt0 = _lookup_db(l0 + thr0)
+                tgt1 = _lookup_db(l1 + thr1)
+            elif hyst > 0.0:
                 # Play operator on the detector level in dB, per channel, after the link.
                 if independent:
                     l0 = 20.0 * math.log10(d0) if d0 > 1e-9 else -180.0
@@ -1050,23 +1294,23 @@ class UniversalCompressor:
                 tgt1 = tgt0
 
             if opto:
-                gr0 = opto_step(oy0, tgt0, ow, oac, oar, otr0, odose, owref, oext, omax, olin)
+                gr0 = opto_step(oy0, tgt0, *oa0)
                 if ch > 1:
-                    gr1 = opto_step(oy1, tgt1, ow, oac, oar, otr0, odose, owref, oext, omax, olin)
+                    gr1 = opto_step(oy1, tgt1, *oa1)
             elif auto:
                 if tgt0 > gr0:
-                    gf0 = attack * gf0 + one_minus_attack * tgt0
-                    gs0 = attack * gs0 + one_minus_attack * tgt0
-                    hold0 = hold_samples
+                    gf0 = attack0 * gf0 + one_minus_attack0 * tgt0
+                    gs0 = attack0 * gs0 + one_minus_attack0 * tgt0
+                    hold0 = hold_samples0
                 elif hold0 > 0.0:
                     hold0 -= 1.0
                 else:
-                    gf0 = rel_fast * gf0 + (1.0 - rel_fast) * tgt0
-                    gs0 = rel_slow * gs0 + (1.0 - rel_slow) * tgt0
+                    gf0 = rel_fast0 * gf0 + (1.0 - rel_fast0) * tgt0
+                    gs0 = rel_slow0 * gs0 + (1.0 - rel_slow0) * tgt0
                 if gr0 >= mem0:
                     mem0 = gr0
                 else:
-                    mem0 = rel_mem * mem0 + (1.0 - rel_mem) * gr0
+                    mem0 = rel_mem0 * mem0 + (1.0 - rel_mem0) * gr0
                 mm = mem0 if mem0 < 24.0 else 24.0
                 if mm < 0.0:
                     mm = 0.0
@@ -1076,18 +1320,18 @@ class UniversalCompressor:
                 gr0 = (1.0 - w) * gf0 + w * gs0
                 if ch > 1:
                     if tgt1 > gr1:
-                        gf1 = attack * gf1 + one_minus_attack * tgt1
-                        gs1 = attack * gs1 + one_minus_attack * tgt1
-                        hold1 = hold_samples
+                        gf1 = attack1 * gf1 + one_minus_attack1 * tgt1
+                        gs1 = attack1 * gs1 + one_minus_attack1 * tgt1
+                        hold1 = hold_samples1
                     elif hold1 > 0.0:
                         hold1 -= 1.0
                     else:
-                        gf1 = rel_fast * gf1 + (1.0 - rel_fast) * tgt1
-                        gs1 = rel_slow * gs1 + (1.0 - rel_slow) * tgt1
+                        gf1 = rel_fast1 * gf1 + (1.0 - rel_fast1) * tgt1
+                        gs1 = rel_slow1 * gs1 + (1.0 - rel_slow1) * tgt1
                     if gr1 >= mem1:
                         mem1 = gr1
                     else:
-                        mem1 = rel_mem * mem1 + (1.0 - rel_mem) * gr1
+                        mem1 = rel_mem1 * mem1 + (1.0 - rel_mem1) * gr1
                     mm1 = mem1 if mem1 < 24.0 else 24.0
                     if mm1 < 0.0:
                         mm1 = 0.0
@@ -1097,97 +1341,99 @@ class UniversalCompressor:
                     gr1 = (1.0 - w1) * gf1 + w1 * gs1
             elif dual:
                 if tgt0 > gr0:
-                    gf0 = attack * gf0 + one_minus_attack * (tgt0 * frac)
-                    gs0 = attack * gs0 + one_minus_attack * (tgt0 * (1.0 - frac))
-                    hold0 = hold_samples
+                    gf0 = attack0 * gf0 + one_minus_attack0 * (tgt0 * frac)
+                    gs0 = attack0 * gs0 + one_minus_attack0 * (tgt0 * (1.0 - frac))
+                    hold0 = hold_samples0
                 elif hold0 > 0.0:
                     hold0 -= 1.0
                 else:
-                    gf0 = rel_fast * gf0 + (1.0 - rel_fast) * (tgt0 * frac)
-                    gs0 = rel_slow * gs0 + (1.0 - rel_slow) * (tgt0 * (1.0 - frac))
+                    gf0 = rel_fast0 * gf0 + (1.0 - rel_fast0) * (tgt0 * frac)
+                    gs0 = rel_slow0 * gs0 + (1.0 - rel_slow0) * (tgt0 * (1.0 - frac))
                 gr0 = gf0 + gs0
                 if ch > 1:
                     if tgt1 > gr1:
-                        gf1 = attack * gf1 + one_minus_attack * (tgt1 * frac)
-                        gs1 = attack * gs1 + one_minus_attack * (tgt1 * (1.0 - frac))
-                        hold1 = hold_samples
+                        gf1 = attack1 * gf1 + one_minus_attack1 * (tgt1 * frac)
+                        gs1 = attack1 * gs1 + one_minus_attack1 * (tgt1 * (1.0 - frac))
+                        hold1 = hold_samples1
                     elif hold1 > 0.0:
                         hold1 -= 1.0
                     else:
-                        gf1 = rel_fast * gf1 + (1.0 - rel_fast) * (tgt1 * frac)
-                        gs1 = rel_slow * gs1 + (1.0 - rel_slow) * (tgt1 * (1.0 - frac))
+                        gf1 = rel_fast1 * gf1 + (1.0 - rel_fast1) * (tgt1 * frac)
+                        gs1 = rel_slow1 * gs1 + (1.0 - rel_slow1) * (tgt1 * (1.0 - frac))
                     gr1 = gf1 + gs1
             else:
                 if tgt0 > gr0:
-                    gr0 = attack * gr0 + one_minus_attack * tgt0
-                    hold0 = hold_samples
+                    gr0 = attack0 * gr0 + one_minus_attack0 * tgt0
+                    hold0 = hold_samples0
                 elif hold0 > 0.0:
                     hold0 -= 1.0
                 else:
-                    rc = release
-                    if p.release_mode == "program" and p.release_taus_ms:
-                        tau = self._release_tau_ms(gr0)
+                    rc = release0
+                    if program:
+                        tau = co0.tau_ms(gr0)
                         rc = math.exp(-1.0 / max(tau * 0.001 * self.sr, 1.0))
                     gr0 = rc * gr0 + (1.0 - rc) * tgt0
-                    if rel_lin > 0.0:
-                        gr0 -= rel_lin
+                    if rel_lin0 > 0.0:
+                        gr0 -= rel_lin0
                         if gr0 < tgt0:
                             gr0 = tgt0
                 if ch > 1:
                     if tgt1 > gr1:
-                        gr1 = attack * gr1 + one_minus_attack * tgt1
-                        hold1 = hold_samples
+                        gr1 = attack1 * gr1 + one_minus_attack1 * tgt1
+                        hold1 = hold_samples1
                     elif hold1 > 0.0:
                         hold1 -= 1.0
                     else:
-                        rc = release
-                        if p.release_mode == "program" and p.release_taus_ms:
-                            tau = self._release_tau_ms(gr1)
+                        rc = release1
+                        if program:
+                            tau = co1.tau_ms(gr1)
                             rc = math.exp(-1.0 / max(tau * 0.001 * self.sr, 1.0))
                         gr1 = rc * gr1 + (1.0 - rc) * tgt1
-                        if rel_lin > 0.0:
-                            gr1 -= rel_lin
+                        if rel_lin1 > 0.0:
+                            gr1 -= rel_lin1
                             if gr1 < tgt1:
                                 gr1 = tgt1
 
-            # gain cell and output
-            gc0 = 10.0 ** (-gr0 * 0.05)
+            # gain cell and output (ge = the GR the cell applies: gr_scale * GR)
+            ge0 = gr0 * grs0
+            gc0 = 10.0 ** (-ge0 * 0.05)
             if gd:
                 # GR distortion: v = gain-reduced signal, d = c2 v^2 + c3 v^3 through a DC
                 # blocker, cell output v + d, then makeup.
-                gg = gr0 if gr0 > 0.0 else 0.0
+                gg = ge0 if ge0 > 0.0 else 0.0
                 v = dry0 * gc0
-                dd = (k2a * gg + k2b * gg * gg) * v * v + (k3a * gg + k3b * gg * gg) * v * v * v
+                dd = (k2a0 * gg + k2b0 * gg * gg) * v * v + (k3a0 * gg + k3b0 * gg * gg) * v * v * v
                 lp0 += gd_a * (dd - lp0)
-                y0 = (v + (dd - lp0)) * 10.0 ** ((makeup_db + auto_makeup * gr0) * 0.05)
+                y0 = (v + (dd - lp0)) * 10.0 ** ((makeup_db0 + auto_makeup * ge0) * 0.05)
             else:
-                g0 = 10.0 ** ((-gr0 + makeup_db + auto_makeup * gr0) * 0.05)
+                g0 = 10.0 ** ((-ge0 + makeup_db0 + auto_makeup * ge0) * 0.05)
                 y0 = dry0 * g0
             if stage != "none":
-                y0 = self._shape(y0)
+                y0 = self._shape(y0, ds0)
             out[i, 0] = dry0 * one_minus_mix + y0 * mix
             if ch > 1:
-                gc1 = 10.0 ** (-gr1 * 0.05)
+                ge1 = gr1 * grs1
+                gc1 = 10.0 ** (-ge1 * 0.05)
                 if gd:
-                    gg = gr1 if gr1 > 0.0 else 0.0
+                    gg = ge1 if ge1 > 0.0 else 0.0
                     v = dry1 * gc1
-                    dd = (k2a * gg + k2b * gg * gg) * v * v + (k3a * gg + k3b * gg * gg) * v * v * v
+                    dd = (k2a1 * gg + k2b1 * gg * gg) * v * v + (k3a1 * gg + k3b1 * gg * gg) * v * v * v
                     lp1 += gd_a * (dd - lp1)
-                    y1 = (v + (dd - lp1)) * 10.0 ** ((makeup_db + auto_makeup * gr1) * 0.05)
+                    y1 = (v + (dd - lp1)) * 10.0 ** ((makeup_db1 + auto_makeup * ge1) * 0.05)
                 else:
-                    g1 = 10.0 ** ((-gr1 + makeup_db + auto_makeup * gr1) * 0.05)
+                    g1 = 10.0 ** ((-ge1 + makeup_db1 + auto_makeup * ge1) * 0.05)
                     y1 = dry1 * g1
                 if stage != "none":
-                    y1 = self._shape(y1)
+                    y1 = self._shape(y1, ds1)
                 out[i, 1] = dry1 * one_minus_mix + y1 * mix
             else:
                 gc1 = gc0
             fb0 = dry0 * gc0
             fb1 = dry1 * gc1
             if return_gr is not None:
-                return_gr[i, 0] = gr0
+                return_gr[i, 0] = ge0
                 if ch > 1:
-                    return_gr[i, 1] = gr1
+                    return_gr[i, 1] = ge1
 
         self.rms_state[0] = rms0
         self.det_state[0] = det0
@@ -1218,7 +1464,7 @@ class UniversalCompressor:
             self.gd_lp[0] = lp0
             if ch > 1:
                 self.gd_lp[1] = lp1
-        self.last_gr_db = np.array([gr0, gr1])[:ch]
+        self.last_gr_db = np.array([ge0, ge1])[:ch]
         return out, gr_hist
 
     def process(self, audio: np.ndarray,
@@ -1248,6 +1494,11 @@ class UniversalCompressor:
         gd = self._gd_enabled()
         if gd:
             k2a, k2b, k3a, k3b = self.gd_coeffs
+        co = self._coefs_for(ch)
+        an_cfg = self._an_cfg
+        # Analogue Stereo terms per channel (neutral for channels the variant does not cover).
+        terms = [an_cfg[c] if (an_cfg is not None and c < 2) else ANALOG_NEUTRAL for c in range(ch)]
+        ge = np.zeros(ch, dtype=np.float64)
 
         for i in range(n):
             det_vals = np.empty(ch, dtype=np.float64)
@@ -1259,11 +1510,13 @@ class UniversalCompressor:
                 else:
                     src = x[i, c] * self.input_gain
                 src = self._filter_sc(src, c)
-                det_vals[c] = self._detector_value(src, c)
+                det_vals[c] = self._detector_value(src, c, co[c])
 
             linked = self._link(det_vals) if p.stereo_link != "independent" else 0.0
             first = not self.hyst_init
             for c in range(ch):
+                cc = co[c]
+                tm = terms[c]
                 level = linked if p.stereo_link != "independent" else det_vals[c]
                 level_db = 20.0 * math.log10(max(level, 1e-9))
                 if self.hyst_db > 0.0:
@@ -1272,42 +1525,43 @@ class UniversalCompressor:
                     if first:
                         self.hyst_level[c] = level_db
                     else:
-                        hh = 0.5 * self.hyst_db
+                        hh = 0.5 * (self.hyst_db * tm["hyst_scale"])
                         self.hyst_level[c] = min(max(self.hyst_level[c], level_db - hh),
                                                  level_db + hh)
-                    tgt = target_gr(float(self.hyst_level[c]), p)
+                    lv = float(self.hyst_level[c])
                 else:
-                    tgt = target_gr(level_db, p)
+                    lv = level_db
+                tgt = target_gr(lv + tm["threshold_db"], p)
                 self.prev_level_db[c] = level_db
 
                 if self.opto:
                     # Optical cell: parallel branches with exposure memory.
-                    self.gr[c] = opto_step(self.opto_y[c], tgt, self.opto_w, self.opto_ac,
-                                           self.opto_ar, self.opto_tr0, self.opto_dose,
-                                           self.opto_wref, self.opto_ext, self.opto_max, self.opto_lin)
+                    ow, oac, oar, otr0, odose, owref, oext, omax, olin = cc.opto_args
+                    self.gr[c] = opto_step(self.opto_y[c], tgt, ow, oac, oar, otr0, odose, owref,
+                                           oext, omax, olin)
                 elif p.release_mode == "auto" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0:
                     # SSL-style programme-dependent release: two release
                     # states plus a memory of how hard the unit has been
                     # driven. The memory selects the slower state after a
                     # sustained burst and lets the faster state take over
                     # after a short peak.
-                    a = self.attack_coeff
+                    a = cc.attack_coeff
                     if tgt > self.gr[c]:
                         self.gr_fast[c] = a * self.gr_fast[c] + (1.0 - a) * tgt
                         self.gr_slow[c] = a * self.gr_slow[c] + (1.0 - a) * tgt
-                        self.hold[c] = self.hold_samples
+                        self.hold[c] = cc.hold_samples
                     else:
                         if self.hold[c] > 0.0:
                             self.hold[c] -= 1.0
                         else:
-                            af = self.release_fast_coeff
-                            aslow = self.release_slow_coeff
+                            af = cc.release_fast_coeff
+                            aslow = cc.release_slow_coeff
                             self.gr_fast[c] = af * self.gr_fast[c] + (1.0 - af) * tgt
                             self.gr_slow[c] = aslow * self.gr_slow[c] + (1.0 - aslow) * tgt
                     if self.gr[c] >= self.release_memory[c]:
                         self.release_memory[c] = self.gr[c]
                     else:
-                        am = self.release_memory_coeff
+                        am = cc.release_memory_coeff
                         self.release_memory[c] = (am * self.release_memory[c]
                                                   + (1.0 - am) * self.gr[c])
                     mem = min(max(self.release_memory[c], 0.0), 24.0) / 12.0
@@ -1317,49 +1571,54 @@ class UniversalCompressor:
                 elif p.release_mode == "dual" and p.release_fast_ms > 0.0 and p.release_slow_ms > 0.0:
                     frac = self.release_fast_fraction
                     if tgt > self.gr[c]:
-                        a = self.attack_coeff
+                        a = cc.attack_coeff
                         self.gr_fast[c] = a * self.gr_fast[c] + (1.0 - a) * (tgt * frac)
                         self.gr_slow[c] = a * self.gr_slow[c] + (1.0 - a) * (tgt * (1.0 - frac))
-                        self.hold[c] = self.hold_samples
+                        self.hold[c] = cc.hold_samples
                     else:
                         if self.hold[c] > 0.0:
                             self.hold[c] -= 1.0
                         else:
-                            af = self.release_fast_coeff
-                            aslo = self.release_slow_coeff
+                            af = cc.release_fast_coeff
+                            aslo = cc.release_slow_coeff
                             self.gr_fast[c] = af * self.gr_fast[c] + (1.0 - af) * (tgt * frac)
                             self.gr_slow[c] = aslo * self.gr_slow[c] + (1.0 - aslo) * (tgt * (1.0 - frac))
                     self.gr[c] = self.gr_fast[c] + self.gr_slow[c]
                 elif tgt > self.gr[c]:
-                    a = self.attack_coeff
+                    a = cc.attack_coeff
                     self.gr[c] = a * self.gr[c] + (1.0 - a) * tgt
-                    self.hold[c] = self.hold_samples
+                    self.hold[c] = cc.hold_samples
                 else:
                     if self.hold[c] > 0.0:
                         self.hold[c] -= 1.0
                     else:
-                        a = self._release_coeff_for(self.gr[c])
+                        a = cc.release_coeff_for(self.gr[c])
                         self.gr[c] = a * self.gr[c] + (1.0 - a) * tgt
-                        if self.release_lin_step > 0.0:
-                            self.gr[c] -= self.release_lin_step
+                        if cc.release_lin_step > 0.0:
+                            self.gr[c] -= cc.release_lin_step
                             if self.gr[c] < tgt:
                                 self.gr[c] = tgt
 
-                g_cell = db_to_lin(-self.gr[c])
+                # gain cell and output (the GR the cell applies is gr_scale * GR)
+                g_eff = self.gr[c] * tm["gr_scale"]
+                ge[c] = g_eff
+                g_cell = db_to_lin(-g_eff)
                 dry = x[i, c]
+                makeup_c = p.makeup_db + p.output_gain_db + tm["gain_db"]
                 if gd:
                     # GR distortion in the gain cell (see CompressorParams.gr_dist_*).
-                    gg = max(float(self.gr[c]), 0.0)
+                    gg = max(float(g_eff), 0.0)
+                    gds = tm["gr_dist_scale"]
+                    k2ac, k2bc, k3ac, k3bc = k2a * gds, k2b * gds, k3a * gds, k3b * gds
                     v = dry * g_cell
-                    dd = (k2a * gg + k2b * gg * gg) * v * v + (k3a * gg + k3b * gg * gg) * v * v * v
+                    dd = (k2ac * gg + k2bc * gg * gg) * v * v + (k3ac * gg + k3bc * gg * gg) * v * v * v
                     self.gd_lp[c] += self.gd_alpha * (dd - self.gd_lp[c])
-                    wet = (v + (dd - self.gd_lp[c])) * db_to_lin(
-                        p.makeup_db + p.output_gain_db + p.auto_makeup * self.gr[c])
+                    wet = (v + (dd - self.gd_lp[c])) * db_to_lin(makeup_c + p.auto_makeup * g_eff)
                 else:
-                    g_out = db_to_lin(-self.gr[c] + p.makeup_db + p.output_gain_db
-                                      + p.auto_makeup * self.gr[c])
+                    g_out = db_to_lin(-g_eff + p.makeup_db + p.output_gain_db + tm["gain_db"]
+                                      + p.auto_makeup * g_eff)
                     wet = dry * g_out
-                wet = self._shape(wet)
+                wet = self._shape(wet, tm["drive_scale"])
                 y = dry * (1.0 - p.mix) + wet * p.mix
                 out[i, c] = y
                 # Feedback detector observes the gain-cell output before makeup
@@ -1367,10 +1626,10 @@ class UniversalCompressor:
                 # analogue topology.
                 self.fb_state[c] = dry * g_cell
                 if gr_hist is not None:
-                    gr_hist[i, c] = self.gr[c]
+                    gr_hist[i, c] = g_eff
             if self.hyst_db > 0.0:
                 self.hyst_init = True
-        self.last_gr_db = self.gr.copy()
+        self.last_gr_db = ge.copy() if n > 0 else self.gr.copy()
         return out, gr_hist
 
     def process_static(self, input_db: float, freq: float = 1000.0,

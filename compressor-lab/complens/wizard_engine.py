@@ -2968,6 +2968,295 @@ def rev8_summary(rev8: dict[str, Any]) -> dict[str, Any]:
     return {"detector": det, "hysteresis": hys, "gr_distortion": grd, "stereo_link": ste}
 
 
+# ---------------------------------------------------------------------------
+# Analogue stereo (Revision 9): the component-tolerance L/R variant of every deliverable model
+# ---------------------------------------------------------------------------
+
+ANALOG_TOL_DEFAULT = 0.05
+ANALOG_TOL_MIN = 0.005
+ANALOG_TOL_MAX = 0.05
+ANALOG_SEED_LIMIT = 2 ** 24         # the node stores the seed as float32: below 2**24 it is exact
+ANALOG_MARK = ("<!-- analogue-stereo:begin -->", "<!-- analogue-stereo:end -->")
+# term -> (label, unit): dB terms show the offset, the others the percentage deviation from 1
+ANALOG_LABELS = {
+    "threshold_db": ("Threshold offset", "dB"),
+    "gr_scale": ("Gain reduction scale (ratio / control path)", "%"),
+    "gain_db": ("Output gain offset", "dB"),
+    "attack_scale": ("Attack times", "%"),
+    "release_scale": ("Release times", "%"),
+    "detector_scale": ("Detector time constants", "%"),
+    "gr_dist_scale": ("GR distortion amount", "%"),
+    "drive_scale": ("Output stage drive", "%"),
+    "hyst_scale": ("Hysteresis amount", "%"),
+}
+
+
+def analog_tolerance_value(value: Any) -> float:
+    """A tolerance (a fraction, 0.05 = 5 %) clamped to [0.005, 0.05]; a missing value is the default."""
+    if value is None:
+        return ANALOG_TOL_DEFAULT
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise WizardError(f"analog tolerance must be a number, got {value!r}")
+    t = float(value)
+    if not math.isfinite(t):
+        raise WizardError(f"analog tolerance must be a finite number, got {value!r}")
+    return min(ANALOG_TOL_MAX, max(ANALOG_TOL_MIN, t))
+
+
+def analog_seed_value(value: Any) -> int:
+    """A seed: an integer in [0, 2**24) (an integral float such as 5.0 is accepted); else WizardError."""
+    ok = not isinstance(value, bool) and isinstance(value, (int, float, np.integer, np.floating))
+    if ok and isinstance(value, (float, np.floating)):
+        ok = math.isfinite(float(value)) and float(value).is_integer()
+    if not ok:
+        raise WizardError(f"analog seed must be an integer, got {value!r}")
+    s = int(value)
+    if not 0 <= s < ANALOG_SEED_LIMIT:
+        raise WizardError(f"analog seed must be in [0, {ANALOG_SEED_LIMIT}), got {s}")
+    return s
+
+
+def new_analog_seed(avoid: Optional[int] = None) -> int:
+    """A random seed in [0, 2**24), different from ``avoid``."""
+    import secrets
+    while True:
+        s = secrets.randbelow(ANALOG_SEED_LIMIT)
+        if s != avoid:
+            return s
+
+
+def _project_analog(project: Path) -> tuple[Optional[float], Optional[int]]:
+    """(tolerance, seed) stored in project.json, validated; None for an absent key."""
+    pj = project / "project.json"
+    if not pj.exists():
+        return None, None
+    try:
+        d = json.loads(pj.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise WizardError(f"{pj}: not valid JSON ({exc})") from exc
+    if not isinstance(d, dict):
+        return None, None
+    tol = d.get("analog_tolerance")
+    seed = d.get("analog_seed")
+    return (None if tol is None else analog_tolerance_value(tol),
+            None if seed is None else analog_seed_value(seed))
+
+
+def _project_analog_raw(project: Path) -> tuple[Any, Any]:
+    """(tolerance, seed) as stored in project.json, unvalidated; None for an absent key or file."""
+    pj = project / "project.json"
+    if not pj.exists():
+        return None, None
+    try:
+        d = json.loads(pj.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise WizardError(f"{pj}: not valid JSON ({exc})") from exc
+    if not isinstance(d, dict):
+        return None, None
+    return d.get("analog_tolerance"), d.get("analog_seed")
+
+
+def _store_project_analog(project: Path, tolerance: float, seed: int) -> bool:
+    """Write analog_tolerance and analog_seed into an existing project.json (other keys untouched)."""
+    pj = project / "project.json"
+    if not pj.exists():
+        return False
+    try:
+        d = json.loads(pj.read_text(encoding="utf-8"))
+    except ValueError:
+        return False
+    if not isinstance(d, dict):
+        return False
+    d["analog_tolerance"], d["analog_seed"] = float(tolerance), int(seed)
+    tmp = pj.with_name(pj.name + ".tmp")
+    tmp.write_text(json.dumps(d, indent=2), encoding="utf-8")
+    os.replace(tmp, pj)
+    return True
+
+
+def _analog_display(term: str, value: float) -> float:
+    """The readable value of a stored term: dB for the dB terms, the deviation from 1 in % otherwise."""
+    return float(value) if ANALOG_LABELS[term][1] == "dB" else 100.0 * (float(value) - 1.0)
+
+
+def analog_summary(model: Any) -> dict[str, Any]:
+    """The compact analogue stereo summary of a model: tolerance, seed, the stored offsets and the
+    readable per-term L / R values (dB or %)."""
+    from .model import ANALOG_NEUTRAL, ANALOG_TERMS
+    off = model.analog_offsets or {}
+    terms = []
+    for t in ANALOG_TERMS:
+        if "L" in off and "R" in off:
+            lv = _analog_display(t, off["L"].get(t, ANALOG_NEUTRAL[t]))
+            rv = _analog_display(t, off["R"].get(t, ANALOG_NEUTRAL[t]))
+        else:
+            lv = rv = 0.0
+        terms.append({"term": t, "label": ANALOG_LABELS[t][0], "unit": ANALOG_LABELS[t][1],
+                      "L": round(lv, 4), "R": round(rv, 4)})
+    return {"tolerance": float(model.analog_tolerance), "seed": int(model.analog_seed),
+            "has_offsets": bool(off), "default_on": bool(model.analog_stereo),
+            "offsets": off, "terms": terms}
+
+
+def analog_section(summ: dict[str, Any]) -> str:
+    """The report section "Analogue stereo", wrapped in markers so the analog-stereo command can
+    replace it."""
+    rows = "".join(f"<tr><td>{html_escape(t['label'])}</td><td>{t['L']:+.2f} {t['unit']}</td>"
+                   f"<td>{t['R']:+.2f} {t['unit']}</td></tr>" for t in summ["terms"])
+    return "\n".join([
+        ANALOG_MARK[0], "<h2>Analogue stereo</h2>",
+        f"<p>Part tolerance <b>{100.0 * summ['tolerance']:.2f} %</b>, seed <b>{summ['seed']}</b>."
+        + ("" if summ["has_offsets"] else " No offsets: the variant is empty.") + "</p>",
+        "<table class='kv'><tr><th>term</th><th>left (L)</th><th>right (R)</th></tr>" + rows + "</table>",
+        "<p class='note'>This variant is off by default in the DSP; the \"Analogue Stereo\" switch turns it on. "
+        "L and R are mirrored around the measured model, so their mean is what was measured. dB terms are "
+        "offsets, the others are the deviation from the measured value in %.</p>",
+        ANALOG_MARK[1]])
+
+
+def html_escape(s: str) -> str:
+    import html
+    return html.escape(str(s))
+
+
+def put_analog_section(report: Path, section: str) -> None:
+    """Replace the analogue stereo section of a report, or insert it before the Model heading."""
+    from .memory_screen import insert_section
+    s = report.read_text(encoding="utf-8")
+    a, b = s.find(ANALOG_MARK[0]), s.find(ANALOG_MARK[1])
+    if 0 <= a < b:
+        report.write_text(s[:a] + section + s[b + len(ANALOG_MARK[1]):], encoding="utf-8")
+    else:
+        insert_section(report, section)
+
+
+def _export_model(model: Any, hise_dir: Path, name: str, profile: str, project: Path,
+                  log: Callable[[str], None]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The DSP export of one deliverable model (node, headers, README): the entry keys and the
+    {"ok", "reason"} verdict. An earlier export is removed first. Shared by finalize and analog-stereo."""
+    from .export import write_hise_export
+    from .node_format import write_node_json
+    if hise_dir.exists():           # never leave the files of an earlier export behind
+        shutil.rmtree(hise_dir)
+    entry: dict[str, Any] = {}
+    try:
+        paths = write_hise_export(model, hise_dir, node_name=name, profile=profile)
+        node = write_node_json(model, hise_dir / f"{name}.node.json", profile=profile)
+        entry["hise"] = _rel(hise_dir, project)
+        entry["hise_files"] = sorted(_rel(p, project) for p in [*paths.values(), node])
+        entry["node_name"], entry["profile"] = name, profile
+        ex = {"ok": True, "reason": None}
+    except ValueError as exc:
+        ex = {"ok": False, "reason": str(exc)}
+        log(f"export refused: {exc}")
+    return entry, ex
+
+
+def _fit_params(model_json: dict[str, Any]) -> dict[str, Any]:
+    """A model dict without the analogue stereo fields (what a refit would change)."""
+    return {k: v for k, v in model_json.items() if not k.startswith("analog_")}
+
+
+def analog_stereo(project: Path, tolerance: Optional[float] = None, seed: Optional[int] = None,
+                  reroll: bool = False, log: Callable[[str], None] = locked_print) -> dict[str, Any]:
+    """Re-apply the analogue stereo variant to the finalized deliverable model(s) and re-export them,
+    without analysing or fitting anything."""
+    from .analog_stereo import apply_variant
+    from .model import load_params, save_params
+    if seed is not None and reroll:
+        raise WizardError("--seed and --reroll exclude each other")
+    deliver = project / "deliverables"
+    sj = deliver / "summary.json"
+    if not sj.exists():
+        raise WizardError("no finalized model: run finalize first (deliverables/summary.json is missing)")
+    summary = _read_json(sj)
+    entries: list[tuple[str, dict[str, Any]]] = []
+    if (summary.get("deliverables") or {}).get("model"):
+        entries.append(("model", summary["deliverables"]))
+    entries += [(k, v) for k, v in (summary.get("extra_modes") or {}).items() if (v or {}).get("model")]
+    entries = [(k, v) for k, v in entries if (project / v["model"]).exists()]
+    if not entries:
+        raise WizardError("no finalized model: run finalize first (no deliverable model found)")
+    models = {k: load_params(project / v["model"]) for k, v in entries}
+    first = models[entries[0][0]]
+    # project.json values are validated only where they are used, so an explicit --tolerance /
+    # --seed / --reroll can repair a bad stored value
+    raw_tol, raw_seed = _project_analog_raw(project)
+    if tolerance is not None:
+        tol = analog_tolerance_value(tolerance)
+    else:
+        tol = analog_tolerance_value(raw_tol if raw_tol is not None
+                                     else (first.analog_tolerance or ANALOG_TOL_DEFAULT))
+    if seed is not None:
+        new_seed = analog_seed_value(seed)
+    else:
+        cur_seed = (analog_seed_value(raw_seed) if raw_seed is not None and not reroll else
+                    (int(first.analog_seed) if first.analog_offsets else None))
+        if reroll or cur_seed is None:
+            new_seed = new_analog_seed(avoid=cur_seed)
+        else:
+            new_seed = cur_seed
+    # build every variant and check it in memory before anything is written, so a refusal leaves
+    # the deliverables untouched
+    variants: dict[str, Any] = {}
+    for key, entry in entries:
+        model = apply_variant(models[key], tol, new_seed)
+        if _fit_params(models[key].to_dict()) != _fit_params(model.to_dict()):
+            raise WizardError(f"{entry['model']}: fitted parameters changed; refusing to continue")
+        variants[key] = model
+    out_models: list[dict[str, Any]] = []
+    for key, entry in entries:
+        mpath = project / entry["model"]
+        model = variants[key]
+        save_params(model, mpath)
+        summ = analog_summary(model)
+        entry["analog_summary"] = summ
+        rpath = project / entry["report"] if entry.get("report") else None
+        if rpath is not None and rpath.exists():
+            try:
+                put_analog_section(rpath, analog_section(summ))
+            except Exception as exc:    # noqa: BLE001 - a report problem never blocks the export
+                log(f"analogue stereo report section failed: {exc}")
+        name, profile = entry.get("node_name"), entry.get("profile")
+        hise_dir = project / entry["hise"] if entry.get("hise") else \
+            deliver / ("hise" + Path(entry["model"]).name[len("model"):-len(".json")])
+        if not name or not profile:     # a project finalized before these were recorded
+            nodes = sorted(hise_dir.glob("*.node.json")) if hise_dir.is_dir() else []
+            nj = _read_json(nodes[0]) if nodes else {}
+            name = name or (nodes[0].name[:-len(".node.json")] if nodes else "universal_compressor")
+            profile = profile or str(nj.get("profile") or "clone")
+        upd, ex = _export_model(model, hise_dir, name, profile, project, log)
+        for stale in ("hise", "hise_files"):
+            entry.pop(stale, None)
+        entry.update(upd)
+        entry["export"] = ex
+        out_models.append({"model": entry["model"], "export_ok": ex["ok"], "export_reason": ex["reason"]})
+    first_entry = entries[0][1]
+    summary["analog_summary"] = first_entry["analog_summary"]
+    summary["export"] = first_entry["export"]
+    _write_json(sj, summary)
+    stored = _store_project_analog(project, tol, new_seed)
+    log(f"analogue stereo: tolerance {100.0 * tol:.2f} %, seed {new_seed}, {len(entries)} model(s) rewritten")
+    return {"tolerance": tol, "seed": new_seed, "project_json_updated": stored, "models": out_models,
+            "analog_summary": first_entry["analog_summary"], "params_unchanged": True,
+            "export_ok": all(m["export_ok"] for m in out_models),
+            "summary": str(sj)}
+
+
+def cmd_analog_stereo(args: argparse.Namespace) -> int:
+    def body(a: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+        project = Path(a.project).resolve()
+        if not project.is_dir():
+            raise WizardError(f"project folder not found: {project}")
+        if a.seed is not None and a.reroll:
+            raise WizardError("--seed and --reroll exclude each other")
+        res = analog_stereo(project, tolerance=a.tolerance, seed=a.seed, reroll=a.reroll)
+        print(f"analog-stereo: tolerance {100.0 * res['tolerance']:.2f} %, seed {res['seed']}, "
+              f"export {'ok' if res['export_ok'] else 'refused'}")
+        return 0, res
+    return _execute(args, "analog-stereo", body)
+
+
 def finalize(project: Path, name: str = "universal_compressor", profile: str = "clone",
              validate: bool = True, validate_seconds: float = 60.0,
              log: Callable[[str], None] = locked_print, fit: bool = True,
@@ -2976,9 +3265,7 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
              ) -> tuple[int, dict[str, Any]]:
     import dataclasses
     from .analysis import load_analysis, model_from_analysis
-    from .export import write_hise_export
     from .model import save_params
-    from .node_format import write_node_json
     from .report import write_report
     t_start = time.time()
     budget = default_fit_budget(fit_budget_s)
@@ -2995,6 +3282,8 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
         last_frac[0] = max(last_frac[0], max(0.0, min(1.0, fraction)))
         emit(stage, last_frac[0], text)
     pj = project / "project.json"
+    a_tol_stored, a_seed = _project_analog(project)        # validated; a bad value stops the finalize
+    a_tol = analog_tolerance_value(a_tol_stored)
     unit = ""
     offered: list[str] = []
     if pj.exists():
@@ -3077,6 +3366,14 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
     memory: dict[str, Any] = {}
     behaviours_first: dict[str, Any] = {}
     nm = {"measured": False, "take": None, "note": "not measured: no analysed reference take"}
+    if refs:
+        if a_seed is None:      # a new random seed, kept in project.json so a re-run is reproducible
+            a_seed = new_analog_seed()
+            if not _store_project_analog(project, a_tol, a_seed):
+                log("analogue stereo: no project.json, the seed is kept in the model only")
+        elif a_tol_stored is None:
+            _store_project_analog(project, a_tol, a_seed)
+    analog_first: dict[str, Any] = {}
     rev8_first: dict[str, Any] = {k: dict(nm) for k in ("detector", "hysteresis", "gr_distortion", "stereo_link")}
     for i, (d, tj) in enumerate(refs):
         mode = _take_mode(d, tj)
@@ -3100,6 +3397,8 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
         model, rev8 = refine_model(project, ref_model, model, mode_rows, refit, log, progress, band,
                                    deliver / f"refine{suffix}")
         progress("export", 0.9 + 0.1 * i / max(len(refs), 1), f"model{suffix}, report, DSP export")
+        from .analog_stereo import apply_variant
+        model = apply_variant(model, a_tol, a_seed)       # the switch default stays off
         mpath = deliver / f"model{suffix}.json"
         save_params(model, mpath)
         rpath = write_report(res, deliver / f"report{suffix}.html", title=unit or None)
@@ -3113,6 +3412,12 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
         except Exception as e:      # noqa: BLE001
             log(f"Revision 8 report sections failed: {e}")
             rev8_sum = {"error": str(e)}
+        try:
+            analog_sum = analog_summary(model)
+            put_analog_section(rpath, analog_section(analog_sum))
+        except Exception as e:      # noqa: BLE001
+            log(f"analogue stereo report section failed: {e}")
+            analog_sum = {"error": str(e)}
         beh_summary = {"default": default, "behaviours": table,
                        "fits": [{k: v for k, v in f.items() if k not in ("memory_block", "plain_block")}
                                 for f in mode_fits],
@@ -3121,22 +3426,13 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
                        "fit_enabled": fits.get("enabled"), "fit_available": fits.get("available"),
                        "fit_error": fits.get("error"), "skipped": fits.get("skipped", [])}
         if i == 0:
-            memory, behaviours_first, rev8_first = mem, beh_summary, rev8_sum
+            memory, behaviours_first, rev8_first, analog_first = mem, beh_summary, rev8_sum, analog_sum
         entry: dict[str, Any] = {"model": _rel(mpath, project), "report": _rel(rpath, project),
                                  "reference_take": tj.get("id"), "mode": mode,
-                                 "release_behaviours": beh_summary, **rev8_sum}
-        hise_dir = deliver / f"hise{suffix}"
-        if hise_dir.exists():           # never leave the files of an earlier export behind
-            shutil.rmtree(hise_dir)
-        try:
-            paths = write_hise_export(model, hise_dir, node_name=name, profile=profile)
-            node = write_node_json(model, hise_dir / f"{name}.node.json", profile=profile)
-            entry["hise"] = _rel(hise_dir, project)
-            entry["hise_files"] = sorted(_rel(p, project) for p in [*paths.values(), node])
-            ex = {"ok": True, "reason": None}
-        except ValueError as exc:
-            ex = {"ok": False, "reason": str(exc)}
-            log(f"export refused: {exc}")
+                                 "release_behaviours": beh_summary, **rev8_sum,
+                                 "analog_summary": analog_sum}
+        upd, ex = _export_model(model, deliver / f"hise{suffix}", name, profile, project, log)
+        entry.update(upd)
         entry["export"] = ex
         if i == 0:
             export = ex
@@ -3153,6 +3449,7 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
         "memory": memory,
         "release_behaviours": behaviours_first,
         **rev8_first,
+        "analog_summary": analog_first,
         "takes": rows,
         "all_ok": bool(rows) and all(r["ok"] for r in rows) and bool(refs),
         "finalize_seconds": round(time.time() - t_start, 1),
@@ -3169,7 +3466,8 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
                "release_default": behaviours_first.get("default"),
                "behaviours": {r["behaviour"]: {"measured": r["measured"], "gate": r["gate"]}
                               for r in behaviours_first.get("behaviours", [])},
-               "fit_device": fits.get("device"), "fit_seconds": fits.get("seconds")}
+               "fit_device": fits.get("device"), "fit_seconds": fits.get("seconds"),
+               "analog_tolerance": a_tol, "analog_seed": a_seed, "analog_summary": analog_first}
 
 
 def _tree(root: Path, base: Path) -> list[str]:
@@ -3282,3 +3580,17 @@ def register(sub: Any) -> None:
     fi.add_argument("--device", default="auto", help="fit device: auto (cuda if available), cuda or cpu")
     common(fi)
     fi.set_defaults(func=cmd_finalize)
+
+    an = sub.add_parser("analog-stereo",
+                        help="re-roll or re-tune the analogue stereo variant of the finalized model(s) "
+                             "and re-export them, without refitting (wizard)")
+    an.add_argument("--project", required=True)
+    an.add_argument("--tolerance", type=float, default=None, metavar="T",
+                    help="part tolerance as a fraction (0.05 = 5 %%), clamped to 0.005-0.05; "
+                         "default: the project.json value")
+    ag = an.add_mutually_exclusive_group()
+    ag.add_argument("--seed", type=int, default=None, metavar="S",
+                    help=f"use this seed (an integer in [0, {ANALOG_SEED_LIMIT}))")
+    ag.add_argument("--reroll", action="store_true", help="draw a new random seed")
+    common(an)
+    an.set_defaults(func=cmd_analog_stereo)

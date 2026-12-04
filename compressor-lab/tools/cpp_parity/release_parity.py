@@ -349,27 +349,44 @@ def _vcvars_cl(src: Path, exe: Path, incdir: Path, extra: str = "") -> None:
 
 
 def render_header(params: CompressorParams, x: np.ndarray, switches: list[tuple[int, int]],
-                  tag: str, kind: str = "cpp") -> tuple[np.ndarray, np.ndarray]:
+                  tag: str, kind: str = "cpp", analog: Optional[int] = None,
+                  antoggles: Optional[list[tuple[int, int]]] = None) -> tuple[np.ndarray, np.ndarray]:
     """GR through the generated header: kind "cpp" = generate_cpp_header, "snex" =
-    generate_snex_header (compiled against a small SNEX shim, header_snex_shim.h)."""
+    generate_snex_header (compiled against a small SNEX shim, header_snex_shim.h). The output
+    audio is left in <obj>/hdr_<kind>_<tag>/out.wav. ``analog`` sets the Analogue Stereo switch after
+    prepare, ``antoggles`` [(frame, value)] switches it at run time (a model with analog_offsets)."""
     import soundfile as sf
     from complens.export import _ext_info, generate_cpp_header, generate_snex_header
     d = OBJ / f"hdr_{kind}_{tag}"
     d.mkdir(parents=True, exist_ok=True)
     if kind == "cpp":
-        (d / "UniversalCompressor.h").write_text(generate_cpp_header(params), encoding="ascii")
+        text = generate_cpp_header(params)
+        (d / "UniversalCompressor.h").write_text(text, encoding="ascii")
         src, extra = HERE / "header_driver.cpp", ("/DCPP_HAS_BEHAVIOURS" if _ext_info(params) else "")
     else:
-        (d / "universal_compressor.h").write_text(generate_snex_header(params), encoding="ascii")
-        src, extra = HERE / "snex_driver.cpp", f"/I\"{HERE}\" " + ("/DCPP_HAS_BEHAVIOURS" if _ext_info(params) else "")
+        text = generate_snex_header(params)
+        (d / "universal_compressor.h").write_text(text, encoding="ascii")
+        src, extra = HERE / "snex_driver.cpp", f"/I\"{HERE}\" " + ("/DCPP_HAS_BEHAVIOURS " if _ext_info(params) else "") \
+            + ("/DSNEX_HAS_ANALOG" if params.analog_offsets else "")
     exe = d / "drv.exe"
-    exe.unlink(missing_ok=True)
-    _vcvars_cl(src, exe, d, extra)
+    # the driver is rebuilt only when the header, the driver source, the shim or the flags changed
+    import hashlib
+    key = hashlib.sha1((text + extra).encode("ascii") + src.read_bytes()
+                       + (HERE / "header_snex_shim.h").read_bytes()).hexdigest()
+    keyf = d / "drv.key"
+    if not (exe.exists() and keyf.exists() and keyf.read_text() == key):
+        exe.unlink(missing_ok=True)
+        _vcvars_cl(src, exe, d, extra)
+        keyf.write_text(key)
     in_w, out_w, gr_f = d / "in.wav", d / "out.wav", d / "gr.f32"
     sf.write(str(in_w), x.astype(np.float32), SR, subtype="FLOAT")
     args = [str(exe), str(in_w), str(out_w), str(gr_f)]
     if switches:
         args.append("switch=" + ",".join(f"{f}:{i}" for f, i in switches))
+    if analog is not None:
+        args.append(f"analog={analog}")
+    if antoggles:
+        args.append("antoggle=" + ",".join(f"{f}:{v}" for f, v in antoggles))
     r = subprocess.run(args, capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"header driver failed for {tag}: {r.stderr}")

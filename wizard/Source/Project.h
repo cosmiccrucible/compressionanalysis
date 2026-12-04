@@ -87,6 +87,9 @@ namespace wizard
         // The whole project.json object; call save() after changing it through the setters.
         juce::var& root() { return data; }
         bool save();
+        // Re-reads the named keys from project.json into the open project (no save): the engine writes
+        // analog_tolerance / analog_seed while finalize and analog-stereo run.
+        void reloadKeys (const juce::StringArray& keys);
 
         juce::String getString (const juce::String& key, const juce::String& def = {}) const;
         int getInt (const juce::String& key, int def = 0) const;

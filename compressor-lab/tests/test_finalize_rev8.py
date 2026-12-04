@@ -387,6 +387,10 @@ class FinalizeRev8Tests(unittest.TestCase):
             self.assertGreaterEqual(f, last - 1e-9, ln)
             last = f
 
+    @staticmethod
+    def strip_analog(m: dict) -> dict:      # without a project.json every finalize draws a new analogue stereo seed
+        return {k: v for k, v in m.items() if not k.startswith("analog_")}
+
     def test_zz_second_finalize_uses_the_json_cache(self):
         cache = self.full.proj / "cache" / "fits"
         files = sorted(cache.glob("rev8_*.json"))
@@ -394,17 +398,17 @@ class FinalizeRev8Tests(unittest.TestCase):
         for f in files:
             d = json.loads(f.read_text())                   # JSON, never pickle
             self.assertEqual(set(d), {"version", "key", "result"})
-        before = self.full.model()
+        before = self.strip_analog(self.full.model())
         t0 = time.time()
         rc, text, _ = self.full.finalize()
         self.assertEqual(rc, 0, text)
         self.assertGreaterEqual(text.count(": cached"), 3, text)
         self.assertLess(time.time() - t0, 0.8 * self.wall)
-        self.assertEqual(self.full.model(), before)
+        self.assertEqual(self.strip_analog(self.full.model()), before)
         # a changed input (the model) misses the cache, --refit ignores it
         rc, text, _ = self.full.finalize("--refit")
         self.assertEqual(text.count(": cached"), 0, text)
-        self.assertEqual(self.full.model(), before)
+        self.assertEqual(self.strip_analog(self.full.model()), before)
 
 
 class Rev8RobustnessTests(unittest.TestCase):

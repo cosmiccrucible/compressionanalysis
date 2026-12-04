@@ -287,9 +287,11 @@ namespace
                    + ", fit time " + num (rb["fit_seconds"]) + " s, budget " + num (rb["fit_budget_s"]) + " s/variant");
             print ("  progress lines seen: " + juce::String (progressLines) + ", last: " + lastProgress);
             printRevision8 (sv);
+            const bool analogOk = printAnalog (sv);
             print (juce::String (nBeh == 3 ? "PASS  " : "FAIL  ") + "summary.json has the three release behaviours");
             print (juce::String (progressLines > 0 ? "PASS  " : "FAIL  ") + "finalize reported PROGRESS lines");
-            const bool ok = summary && allOk && nBeh == 3 && progressLines > 0;
+            print (juce::String (analogOk ? "PASS  " : "FAIL  ") + "summary.json has the analogue stereo summary (tolerance, seed, offsets)");
+            const bool ok = summary && allOk && nBeh == 3 && progressLines > 0 && analogOk;
             print (ok ? "SESSION SELFTEST PASSED" : "SESSION SELFTEST FAILED");
             finish (ok ? 0 : 1);
         }
@@ -331,6 +333,28 @@ namespace
                    ? "measured, detected " + sl["detected"].toString() + ", ambiguous " + sl["ambiguous"].toString()
                      + ", applied " + (sl["applied"].isVoid() ? juce::String ("(default kept)") : sl["applied"].toString()) + ", margin " + num (sl["margin_db"], 2) + " dB. " + sl["note"].toString()
                    : "not measured. " + sl["note"].toString()));
+        }
+
+        // Revision 9: the analogue stereo summary of summary.json. True when it holds a tolerance, a seed < 2^24 and offsets.
+        bool printAnalog (const juce::var& sv)
+        {
+            const auto an = sv["analog_summary"];
+            print ("");
+            print ("Revision 9 analogue stereo (summary.json):");
+            if (! an.isObject() || an.hasProperty ("error") || ! an.hasProperty ("seed"))
+            {
+                print ("  analogue stereo   : missing" + (an.isObject() ? ". " + an["error"].toString() : juce::String()));
+                return false;
+            }
+            const double seed = (double) an["seed"];
+            print ("  tolerance " + juce::String ((double) an["tolerance"] * 100.0, 2) + " %, seed " + juce::String ((juce::int64) seed)
+                   + ", switch default " + (juce::String) ((bool) an["default_on"] ? "on" : "off")
+                   + ", offsets " + (juce::String) ((bool) an["has_offsets"] ? "stored" : "missing"));
+            if (auto* terms = an["terms"].getArray())
+                for (auto& t : *terms)
+                    print ("  " + t["term"].toString().paddedRight (' ', 16) + "L " + juce::String ((double) t["L"], 3).paddedLeft (' ', 8)
+                           + " " + t["unit"].toString() + "   R " + juce::String ((double) t["R"], 3).paddedLeft (' ', 8) + " " + t["unit"].toString());
+            return (bool) an["has_offsets"] && seed >= 0.0 && seed < 16777216.0 && (double) an["tolerance"] > 0.0;
         }
 
         void finish (int code)

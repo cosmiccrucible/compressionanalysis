@@ -1,4 +1,4 @@
-"""Flat float-array model format for the CompLens runtime node (version 4).
+"""Flat float-array model format for the CompLens runtime node (version 5).
 
 Layout (all float32 values, see docs/hise-node-design.md):
 
@@ -14,6 +14,8 @@ Layout (all float32 values, see docs/hise-node-design.md):
     then  behaviours      count (0..3), default index, 3 x BLOCK_SIZE  (version 3, 537 floats)
     then  rev8 block      count, hysteresis_db, gr_dist_enabled, k2[2], k3[2], dc_hz
                                                                   (version 4, 545 floats)
+    then  rev9 block      count, enabled, tolerance, seed, 9 x L, 9 x R
+                                                                  (version 5, 567 floats)
 
 Version 2 = version 1 unchanged + the extension block. Version 3 = version 2 + the
 switchable-release section: up to 3 release behaviour blocks (see BLOCK_FIELDS), the
@@ -31,6 +33,13 @@ the GR distortion (enabled or any coefficient non-zero); version 4 can be forced
 and then equals the version 3 array with the version, the length and the appended block
 changed. The decoder also accepts versions 1 (release_lin_db_s = 0), 2 and 3 (no hysteresis,
 no GR distortion).
+Version 5 = version 4 + the Revision 9 (Analogue Stereo) block: [count (21), enabled, tolerance,
+seed, then the nine terms of ANALOG_TERMS for channel L, then for channel R]. enabled is the
+default of the node's "Analogue Stereo" parameter; the seed is informational (the core uses only
+the offsets; it is stored as a float32, exact below 2**24). threshold_db and gain_db are offsets
+in dB, the other terms factors (> 0). The encoder writes version 5 only when the model has
+analog_offsets (so every other model is encoded exactly as before); version 5 can be forced for
+a model without offsets (neutral block).
 Future fields are appended and bump the version.
 
 Stereo Link (node enum, stored in the scalar block and the "Stereo Link" node parameter):
@@ -53,13 +62,14 @@ from typing import Any
 import numpy as np
 
 from .export import _clean_curve
-from .model import (RELEASE_BEHAVIOUR_NAMES, RELEASE_BLOCK_FIELDS, CompressorParams,
-                    behaviour_order, behaviour_params, default_behaviour, gr_dist_active,
-                    opto_branch_count)
+from .model import (ANALOG_DB_TERMS, ANALOG_NEUTRAL, ANALOG_TERMS, RELEASE_BEHAVIOUR_NAMES,
+                    RELEASE_BLOCK_FIELDS, CompressorParams, analog_channels, behaviour_order,
+                    behaviour_params, default_behaviour, gr_dist_active, opto_branch_count)
 from .profiles import _v, get_profile
 
 MAGIC = 7031.0
-VERSION = 4
+VERSION = 5
+VERSION_4 = 4
 VERSION_3 = 3
 VERSION_2 = 2
 VERSION_1 = 1
@@ -150,12 +160,18 @@ GRD_FIELDS = ("hysteresis_db", "gr_dist_enabled", "gr_dist_k2_0", "gr_dist_k2_1"
 GRD_COUNT = len(GRD_FIELDS)                    # 7
 LENGTH_V4 = GRD_OFFSET + 1 + GRD_COUNT         # 545
 
+# Version 5: Revision 9 block after the version 4 block.
+ANALOG_OFFSET = LENGTH_V4
+ANALOG_COUNT = 3 + 2 * len(ANALOG_TERMS)       # enabled, tolerance, seed, 9 x L, 9 x R = 21
+LENGTH_V5 = ANALOG_OFFSET + 1 + ANALOG_COUNT   # 567
+
 RELEASE_TYPE = "Release Type"   # discrete behaviour selector, version 3 models only
 GR_DISTORTION = "GR Distortion"  # 0 / 1 toggle, version 4 models only
+ANALOGUE_STEREO = "Analogue Stereo"  # 0 / 1 switch, version 5 models only
 NODE_PARAMETERS = ("Input", "Threshold", "Ratio", "Knee", "Attack", "Release",
                    "Makeup", "Mix", "Stereo Link", "SC Source", "SC HPF", "SC LPF")
 # Every parameter of the CompLensComp node in index order (CompLensComp.h enum Parameters).
-NODE_PARAMETER_ORDER = NODE_PARAMETERS + ("Bypass", RELEASE_TYPE, GR_DISTORTION)
+NODE_PARAMETER_ORDER = NODE_PARAMETERS + ("Bypass", RELEASE_TYPE, GR_DISTORTION, ANALOGUE_STEREO)
 
 
 def _enum(values: tuple[str, ...], name: str, what: str) -> float:
@@ -308,6 +324,11 @@ def needs_v4(p: CompressorParams) -> bool:
     return p.hysteresis_db > 0.0 or bool(p.gr_dist_enabled) or gr_dist_active(p)
 
 
+def needs_v5(p: CompressorParams) -> bool:
+    """True when the model has Analogue Stereo offsets (so only version 5 holds them)."""
+    return bool(p.analog_offsets)
+
+
 def encode(p: CompressorParams, legacy_curve: bool = False,
            version: int | None = None) -> list[float]:
     """Flatten a model to the float array (float32-exact values).
@@ -315,8 +336,8 @@ def encode(p: CompressorParams, legacy_curve: bool = False,
     version None = the lowest version that holds the model: 2 for a model without release
     behaviours, without the opto release mode and without hysteresis / GR distortion (the array
     is then exactly the version 2 one), 3 with release behaviours, 4 when hysteresis_db > 0 or
-    the GR distortion is used. 3 and 4 can be forced (4 for any model); 2 and 3 raise for a
-    model that needs a later version.
+    the GR distortion is used, 5 when the model has analog_offsets. 3, 4 and 5 can be forced (5 for
+    any model); a lower version raises for a model that needs a later one.
     The scalar block (and the taus / lin release fields) describe the default behaviour.
 
     legacy_curve=True uses export._clean_curve(p.curve, 64) exactly as the
@@ -326,15 +347,17 @@ def encode(p: CompressorParams, legacy_curve: bool = False,
     if len(beh) > MAX_BEHAVIOURS:
         raise ValueError(f"the node format holds at most {MAX_BEHAVIOURS} behaviours")
     if version is None:
-        version = 4 if needs_v4(p) else (3 if beh else 2)
-    if version not in (2, 3, 4):
-        raise ValueError("encode writes version 2, 3 or 4")
+        version = 5 if needs_v5(p) else (4 if needs_v4(p) else (3 if beh else 2))
+    if version not in (2, 3, 4, 5):
+        raise ValueError("encode writes version 2, 3, 4 or 5")
     if beh and version == 2:
         raise ValueError("release behaviours and the opto release mode need version 3")
     if version < 4 and needs_v4(p):
         raise ValueError("hysteresis_db and the GR distortion need version 4")
+    if version < 5 and needs_v5(p):
+        raise ValueError("analog_offsets need version 5")
     top = beh[default_idx][2] if beh else p     # release fields of the default behaviour
-    length = {2: LENGTH_V2, 3: LENGTH_V3, 4: LENGTH_V4}[version]
+    length = {2: LENGTH_V2, 3: LENGTH_V3, 4: LENGTH_V4, 5: LENGTH_V5}[version]
     sv = _scalar_values(top)
     data: list[float] = [MAGIC, float(version), float(length)]
     data.extend(_fin(sv[name]) for name in SCALARS)
@@ -392,13 +415,21 @@ def encode(p: CompressorParams, legacy_curve: bool = False,
             data.extend(_block_floats(name, block, r))
         data.extend([0.0] * ((MAX_BEHAVIOURS - len(beh)) * BLOCK_SIZE))
 
-    if version == 4:
+    if version >= 4:
         k2 = [float(v) for v in p.gr_dist_k2[:2]] + [0.0, 0.0]
         k3 = [float(v) for v in p.gr_dist_k3[:2]] + [0.0, 0.0]
         data.append(float(GRD_COUNT))
         data.extend((max(0.0, _fin(p.hysteresis_db)), 1.0 if p.gr_dist_enabled else 0.0,
                      _fin(k2[0]), _fin(k2[1]), _fin(k3[0]), _fin(k3[1]),
                      max(0.0, _fin(p.gr_dist_dc_hz))))
+
+    if version == 5:
+        chans = analog_channels(p) or [dict(ANALOG_NEUTRAL), dict(ANALOG_NEUTRAL)]
+        data.append(float(ANALOG_COUNT))
+        data.extend((1.0 if p.analog_stereo else 0.0, max(0.0, _fin(p.analog_tolerance)),
+                     float(max(0, int(p.analog_seed)))))
+        for terms in chans:
+            data.extend(_fin(terms[k]) for k in ANALOG_TERMS)
 
     assert len(data) == length, (len(data), length)
     return [_f32(v) for v in data]
@@ -411,6 +442,8 @@ def decode(data: list[float]) -> dict[str, Any]:
     if data[0] != MAGIC:
         raise ValueError("bad magic")
     if data[1] == float(VERSION):
+        length = LENGTH_V5
+    elif data[1] == float(VERSION_4):
         length = LENGTH_V4
     elif data[1] == float(VERSION_3):
         length = LENGTH_V3
@@ -462,9 +495,34 @@ def decode(data: list[float]) -> dict[str, Any]:
         _decode_behaviours(data, out)
     out["hysteresis_db"] = 0.0
     out["gr_dist"] = {"enabled": False, "k2": [0.0, 0.0], "k3": [0.0, 0.0], "dc_hz": 5.0}
-    if length == LENGTH_V4:
+    if length >= LENGTH_V4:
         _decode_rev8(data, out)
+    out["analog"] = {"enabled": False, "tolerance": 0.0, "seed": 0, "offsets": {}}
+    if length == LENGTH_V5:
+        _decode_rev9(data, out)
     return out
+
+
+def _decode_rev9(data: list[float], out: dict[str, Any]) -> None:
+    o = ANALOG_OFFSET
+    if data[o] < ANALOG_COUNT or data[o] != math.floor(data[o]):
+        raise ValueError("bad revision 9 count")
+    if not _is_int(data[o + 1], 0, 1):
+        raise ValueError("bad analog enabled flag")
+    tol, seed = float(data[o + 2]), float(data[o + 3])
+    if tol < 0.0:
+        raise ValueError("negative analog tolerance")
+    if seed < 0.0 or seed != math.floor(seed):
+        raise ValueError("bad analog seed")
+    offsets: dict[str, dict[str, float]] = {}
+    for s, side in enumerate(("L", "R")):
+        terms = {k: float(data[o + 4 + s * len(ANALOG_TERMS) + i]) for i, k in enumerate(ANALOG_TERMS)}
+        for k, v in terms.items():
+            if k not in ANALOG_DB_TERMS and not v > 0.0:
+                raise ValueError(f"analog term {k} must be > 0")
+        offsets[side] = terms
+    out["analog"] = {"enabled": bool(data[o + 1]), "tolerance": tol, "seed": int(seed),
+                     "offsets": offsets}
 
 
 def _decode_rev8(data: list[float], out: dict[str, Any]) -> None:
@@ -570,6 +628,8 @@ def node_parameters(p: CompressorParams) -> dict[str, float]:
         out[RELEASE_TYPE] = float(default_idx)   # index into the behaviours (display order)
     if needs_v4(p):
         out[GR_DISTORTION] = 1.0 if p.gr_dist_enabled else 0.0
+    if needs_v5(p):
+        out[ANALOGUE_STEREO] = 1.0 if p.analog_stereo else 0.0
     return out
 
 

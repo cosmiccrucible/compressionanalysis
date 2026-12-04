@@ -435,11 +435,13 @@ public:
     juce::String title() const override { return "Results"; }
     juce::String instruction() const override { return "The model is built from the takes. When it is done, the report opens in your browser and everything is in the deliverables folder."; }
     bool isDone() const override { return banner.state == Banner::Complete || banner.state == Banner::Warnings; }
-    bool isBusy() const override { return running; }
+    bool isBusy() const override { return running || analogRunning; }
     void onShow() override;
     void resized() override;
 private:
     void runFinalize();
+    void runAnalog (const juce::StringArray& extraArgs);   // analog-stereo: new tolerance or seed, no refit
+    void refreshAnalog();                                   // the Analogue stereo row from summary.json
     void showProgress (const juce::String& line);
     void showSummary();
     juce::File reportFile() const { return ctx.project.deliverablesDir().getChildFile ("report.html"); }
@@ -458,6 +460,12 @@ private:
     juce::Label status;
     juce::TextEditor table;
     bool running = false;
+
+    // Analogue stereo row: tolerance (0.5 - 5 % in 0.5 % steps), the seed of the stored variant, Re-roll.
+    juce::Label analogLabel { {}, "Analogue stereo" }, seedLabel;
+    juce::ComboBox cTol;
+    juce::TextButton bReroll { "Re-roll" };
+    bool analogRunning = false, haveAnalog = false;
 };
 
 // Settings dialog content: python path and compressor-lab folder.

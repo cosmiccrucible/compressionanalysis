@@ -734,7 +734,7 @@ class FinalizeV3Tests(unittest.TestCase):
     def check_v3(self, proj: Path) -> dict:
         d = proj / "deliverables"
         node = json.loads((d / "hise" / "universal_compressor.node.json").read_text())
-        self.assertEqual(node["version"], 3)
+        self.assertEqual(node["version"], 5)        # the analogue stereo variant (offsets) makes it v5
         xml = (d / "hise" / "universal_compressor.xml").read_text()
         self.assertIn('<Parameter ID="Release"', xml)
         summ = json.loads((d / "summary.json").read_text())

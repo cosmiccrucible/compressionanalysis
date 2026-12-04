@@ -359,7 +359,7 @@ def rev8_model(**kw) -> CompressorParams:
 
 class NodeV4Tests(unittest.TestCase):
     def test_layout_and_round_trip(self):
-        self.assertEqual((nf.VERSION, nf.LENGTH_V4, nf.GRD_OFFSET), (4, 545, nf.LENGTH_V3))
+        self.assertEqual((nf.VERSION, nf.LENGTH_V4, nf.GRD_OFFSET), (5, 545, nf.LENGTH_V3))   # Revision 9: VERSION 5
         self.assertEqual(nf.LENGTH_V4, nf.LENGTH_V3 + 1 + len(nf.GRD_FIELDS))
         p = rev8_model()
         d = nf.encode(p)
@@ -452,7 +452,7 @@ class NodeV4Tests(unittest.TestCase):
 
     def test_core_header_and_loader_know_version_4(self):
         text = CORE_HEADER.read_text(encoding="utf-8")
-        for const, value in (("kVersion", 4), ("kVersion3", 3), ("kGrdCount", nf.GRD_COUNT)):
+        for const, value in (("kVersion", 5), ("kVersion4", 4), ("kVersion3", 3), ("kGrdCount", nf.GRD_COUNT)):
             m = re.search(rf"constexpr int {const} = (\d+);", text)
             self.assertIsNotNone(m, const)
             self.assertEqual(int(m.group(1)), value, const)
@@ -492,11 +492,11 @@ class ExportTests(unittest.TestCase):
     def test_gr_distortion_parameter_in_every_profile(self):
         for prof in profile_names():
             specs = get_profile(prof, static_model(gr_dist_enabled=True))
-            last = specs[-1]
+            last = specs[-2]       # Revision 9 appends Analogue Stereo after it
             self.assertEqual((last.id, last.field, last.minimum, last.maximum, last.default),
                              ("GR Distortion", "gr_dist_enabled", 0.0, 1.0, 1.0), prof)
-            self.assertEqual(get_profile(prof, static_model())[-1].default, 0.0)
-            idx = len(specs) - 1
+            self.assertEqual(get_profile(prof, static_model())[-2].default, 0.0)
+            idx = len(specs) - 2
             cpp = generate_cpp_header(static_model(), profile=prof)
             snex = generate_snex_header(static_model(), profile=prof)
             self.assertIn(f"case {idx}: setGrDistortion((int)(value + 0.5f)); break;", cpp, prof)
@@ -541,19 +541,20 @@ class ExportTests(unittest.TestCase):
         m3 = three_model()
         plain = static_model()
         for prof in profile_names():
-            head_ids = [s.id for s in get_profile(prof, plain) if s.field != "gr_dist_enabled"]
+            head_ids = [s.id for s in get_profile(prof, plain)
+                        if s.field not in ("gr_dist_enabled", "analog_stereo")]
             for model in (plain, m3):
                 specs = release_profile(prof, model)
                 ids = [s.id for s in specs]
-                self.assertEqual(ids[-1], "GR Distortion", prof)
-                old = [i for i in ids if i != "GR Distortion"]
+                self.assertEqual(ids[-2:], ["GR Distortion", "Analogue Stereo"], prof)
+                old = [i for i in ids if i not in ("GR Distortion", "Analogue Stereo")]
                 if model is plain:
                     self.assertEqual(old, head_ids, prof)
                 else:
                     # the Release selector replaces Release in place, or is appended before GR Distortion
                     exp = head_ids if "Release" in head_ids else head_ids + ["Release"]
                     self.assertEqual(old, exp, prof)
-                gi = len(specs) - 1
+                gi = len(specs) - 2
                 cpp = generate_cpp_header(model, profile=prof)
                 snex = generate_snex_header(model, profile=prof)
                 self.assertIn(f"case {gi}: setGrDistortion(", cpp, prof)
@@ -563,7 +564,8 @@ class ExportTests(unittest.TestCase):
                     self.assertIn(f"case {ri}: setReleaseBehaviour(", cpp, prof)
                     self.assertIn(f"P == {ri}) {{ setReleaseBehaviour(", snex, prof)
         la = [s.id for s in release_profile("la2a", m3)]
-        self.assertEqual(la, ["Input Drive", "Peak Reduction", "Output Gain", "Release", "GR Distortion"])
+        self.assertEqual(la, ["Input Drive", "Peak Reduction", "Output Gain", "Release", "GR Distortion",
+                              "Analogue Stereo"])
         self.assertEqual((la.index("Release"), la.index("GR Distortion")), (3, 4))
 
     def test_docs_list_the_four_way_mapping(self):

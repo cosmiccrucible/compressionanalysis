@@ -1,12 +1,12 @@
 // CompLensComp.h - scriptnode third-party node: CompLens runtime compressor.
 //
 // Wraps complens::runtime::Compressor (src/CompLensCore.h). The model is a flat
-// float array (CompLens node format version 4, 545 floats; versions 3, 537 floats, 2, 337
+// float array (CompLens node format version 5, 567 floats; versions 4, 545 floats, 3, 537 floats, 2, 337
 // floats, and 1, 335 floats, are still accepted) that lives in the node's SliderPack; load a
 // *.node.json into it with hise/Scripts/complens_loader.js.
 //
 // Data slots (declare them in the node editor / network):
-//   SliderPack 0    the model (545 floats; 537 for a version 3 model, 337 for version 2, 335 for version 1)
+//   SliderPack 0    the model (567 floats; 545 for a version 4 model, 537 for version 3, 337 for version 2, 335 for version 1)
 //   DisplayBuffer 0 gain-reduction meter: linear block minimum gain, 1.0 = none
 //                   (designer meterData entry "Gain reduction - slot N")
 //
@@ -20,7 +20,7 @@
 // Parameters (indices fixed, names are used by the loader script):
 //   0 Input  1 Threshold  2 Ratio  3 Knee  4 Attack  5 Release  6 Makeup
 //   7 Mix  8 Stereo Link  9 SC Source  10 SC HPF  11 SC LPF  12 Bypass  13 Release Type
-//   14 GR Distortion
+//   14 GR Distortion  15 Analogue Stereo
 //
 // Stereo Link (node order, differs from the generated SNEX / C++ headers): 0 Max, 1 Mean, 2 Sum,
 // 3 Independent. Default = the model's link.
@@ -28,6 +28,13 @@
 // GR Distortion (version 4 models, 0 Off / 1 On): the gain-reduction distortion of the model
 // (see CompLensCore.h). Default = the model's gr_dist_enabled; a model without the distortion
 // ignores it. Hysteresis (hysteresis_db of a version 4 model) is baked, it has no control.
+//
+// Analogue Stereo (version 5 models, 0 Off / 1 On): the per-channel component-tolerance variant of
+// the model (see CompLensCore.h): channel 0 (L) and channel 1 (R) get slightly different
+// threshold, gain, GR scale, attack / release / detector times, GR distortion, drive and
+// hysteresis, from the offsets stored in the model. Default = the model's analog_stereo flag
+// (off); a model without offsets ignores it, and with the switch off the output is unchanged.
+// It acts on 2-channel (or wider) streams only; mono and channels beyond 2 use no offsets.
 //
 // Release Type (version 3 models) selects the release behaviour: the index into the
 // behaviour blocks of the model, in display order (measured behaviours first; the
@@ -79,9 +86,10 @@ template <int NV> struct CompLensComp : public data::base
     // The modulation output is the gain itself (0..1), so it is normalised.
     static constexpr bool isNormalisedModulation() { return true; };
 
-    // Longest supported format (version 4). The actual length is taken from the
-    // pack header (declared length 335, 337, 537 or 545); trailing sliders are ignored.
-    static constexpr int kModelLength = complens::runtime::format::kLengthV4;    // 545
+    // Longest supported format (version 5). The actual length is taken from the
+    // pack header (declared length 335, 337, 537, 545 or 567); trailing sliders are ignored.
+    static constexpr int kModelLength = complens::runtime::format::kLengthV5;    // 567
+    static constexpr int kModelLengthV4 = complens::runtime::format::kLengthV4;  // 545
     static constexpr int kModelLengthV3 = complens::runtime::format::kLengthV3;  // 537
     static constexpr int kModelLengthV2 = complens::runtime::format::kLength;    // 337
     static constexpr int kModelLengthV1 = complens::runtime::format::kLengthV1;  // 335
@@ -103,6 +111,7 @@ template <int NV> struct CompLensComp : public data::base
         Bypass,
         ReleaseType,
         GRDistortion,
+        AnalogueStereo,
         NumParameters
     };
 
@@ -341,6 +350,14 @@ template <int NV> struct CompLensComp : public data::base
             p.setDefaultValue(getDefault(GRDistortion));
             data.add(std::move(p));
         }
+        {
+            // Analogue Stereo of a version 5 model (default: the model's setting).
+            parameter::data p("Analogue Stereo");
+            registerCallback<AnalogueStereo>(p);
+            p.setParameterValueNames({ "Off", "On" });
+            p.setDefaultValue(getDefault(AnalogueStereo));
+            data.add(std::move(p));
+        }
     }
 
 private:
@@ -365,6 +382,7 @@ private:
             case Bypass:     return 0.0;
             case ReleaseType: return 0.0;
             case GRDistortion: return 0.0;
+            case AnalogueStereo: return 0.0;
             default:         return 0.0;
         }
     }
@@ -396,6 +414,7 @@ private:
             case Bypass:     bypassed = v > 0.5; break;
             case ReleaseType: core.setReleaseBehaviour((int)std::lround(v)); break;
             case GRDistortion: core.setGrDistortion(v > 0.5); break;
+            case AnalogueStereo: core.setAnalogStereo(v > 0.5); break;
             default: break;
         }
     }
@@ -426,7 +445,7 @@ private:
         const float* src = static_cast<const float*>(this->externalData.data);
 
         // Received length from the header: 335 (version 1), 337 (version 2), 537
-        // (version 3) or 545 (version 4). Anything else is not a model; the core would
+        // (version 3), 545 (version 4) or 567 (version 5). Anything else is not a model; the core would
         // reject it too.
         int len = 0;
 
@@ -436,6 +455,8 @@ private:
             len = kModelLengthV2;
         else if (src[2] == static_cast<float>(kModelLengthV3))
             len = kModelLengthV3;
+        else if (src[2] == static_cast<float>(kModelLengthV4))
+            len = kModelLengthV4;
         else if (src[2] == static_cast<float>(kModelLength))
             len = kModelLength;
 
@@ -516,8 +537,8 @@ private:
     MeterOut meter;
     snex::ModValue modValue;
 
-    std::array<float, (size_t)complens::runtime::format::kLengthV4> lastModelData = {};
-    std::array<float, (size_t)complens::runtime::format::kLengthV4> pendingModelData = {};
+    std::array<float, (size_t)complens::runtime::format::kLengthV5> lastModelData = {};
+    std::array<float, (size_t)complens::runtime::format::kLengthV5> pendingModelData = {};
     int lastModelLen = 0;
     int pendingModelLen = 0;
     bool hasPending = false;

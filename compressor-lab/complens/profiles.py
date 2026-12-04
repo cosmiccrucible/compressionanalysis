@@ -31,6 +31,7 @@ class ParamSpec:
 # node (node_format.STEREO_LINK) has its own order 0 max, 1 mean, 2 sum, 3 independent.
 EXPORT_STEREO_LINK = ("max", "mean", "independent", "sum")
 GR_DISTORTION_ID = "GR Distortion"     # appended to every profile (0 off / 1 on)
+ANALOGUE_STEREO_ID = "Analogue Stereo"  # appended last to every profile, after GR Distortion
 
 
 def export_stereo_link(mode: str) -> int:
@@ -73,6 +74,12 @@ def _gr_dist(p: CompressorParams) -> ParamSpec:
                  ("Off", "On"))
 
 
+def _analog(p: CompressorParams) -> ParamSpec:
+    """The runtime Analogue Stereo switch (default: the model's analog_stereo)."""
+    return _spec(ANALOGUE_STEREO_ID, "Analogue Stereo", 0.0, 1.0, 1.0, "analog_stereo", p,
+                 ("Off", "On"))
+
+
 def clone(p: CompressorParams) -> list[ParamSpec]:
     return [
         _spec("Threshold", "Threshold", -60.0, 0.0, 0.1, "threshold_db", p),
@@ -90,6 +97,7 @@ def clone(p: CompressorParams) -> list[ParamSpec]:
               ("Max", "Mean", "Independent", "Sum")),
         _spec("Output Drive", "Output Drive", 0.0, 12.0, 0.01, "output_drive", p),
         _gr_dist(p),
+        _analog(p),
     ]
 
 
@@ -100,6 +108,7 @@ def la2a(p: CompressorParams) -> list[ParamSpec]:
         _spec("Peak Reduction", "Peak Reduction", -60.0, 0.0, 0.1, "threshold_db", p),
         _spec("Output Gain", "Output Gain", -24.0, 24.0, 0.1, "makeup_db", p),
         _gr_dist(p),
+        _analog(p),
     ]
 
 
@@ -115,6 +124,7 @@ def fairchild(p: CompressorParams) -> list[ParamSpec]:
         _spec("Stereo Mode", "Stereo Mode", 0.0, 3.0, 1.0, "stereo_link", p,
               ("Linked", "Dual Mono", "Independent", "Sum")),
         _gr_dist(p),
+        _analog(p),
     ]
 
 
@@ -127,6 +137,7 @@ def fet(p: CompressorParams) -> list[ParamSpec]:
         _spec("Release", "Release", 1.0, 5000.0, 0.1, "release_ms", p),
         _spec("Output Gain", "Output Gain", -24.0, 24.0, 0.1, "makeup_db", p),
         _gr_dist(p),
+        _analog(p),
     ]
 
 
@@ -140,6 +151,7 @@ def vca(p: CompressorParams) -> list[ParamSpec]:
         _spec("Makeup", "Makeup", -36.0, 36.0, 0.1, "makeup_db", p),
         _spec("Mix", "Mix", 0.0, 1.0, 0.001, "mix", p),
         _gr_dist(p),
+        _analog(p),
     ]
 
 

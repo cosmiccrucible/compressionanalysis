@@ -35,6 +35,10 @@
 // can be changed at run time with node.getParameter("GR Distortion").setValue(0 or 1). Stereo
 // Link uses the node order 0 Max, 1 Mean, 2 Sum, 3 Independent.
 //
+// Version 5 files (Analogue Stereo offsets) also hold "Analogue Stereo" (0 / 1, the model's default
+// for the node's switch, off unless the model says otherwise) in "parameters"; switch the
+// per-channel component-tolerance variant with node.getParameter("Analogue Stereo").setValue(0 or 1).
+//
 // Version 3 files with several release behaviours also hold "Release Type" (the index of the
 // default behaviour) in "parameters" and a "release" entry that lists the behaviours in the
 // order of that parameter:
@@ -50,20 +54,23 @@ namespace CompLens
 	const var FORMAT = "complens-node";
 	// Version 1 = 335 floats, version 2 = 337 floats (adds the release extension block),
 	// version 3 = 537 floats (adds up to three release behaviour blocks), version 4 = 545
-	// floats (adds hysteresis and the gain-reduction distortion).
+	// floats (adds hysteresis and the gain-reduction distortion), version 5 = 567 floats (adds
+	// the Analogue Stereo offsets).
 	const var VERSION_1 = 1;
 	const var VERSION_2 = 2;
 	const var VERSION_3 = 3;
 	const var VERSION_4 = 4;
+	const var VERSION_5 = 5;
 	const var MODEL_LENGTH_V1 = 335;
 	const var MODEL_LENGTH_V2 = 337;
 	const var MODEL_LENGTH_V3 = 537;
 	const var MODEL_LENGTH_V4 = 545;
+	const var MODEL_LENGTH_V5 = 567;
 
 	// Same names and order as the node (complens/node_format.py NODE_PARAMETERS).
 	const var PARAMETER_NAMES = ["Input", "Threshold", "Ratio", "Knee", "Attack", "Release",
 	                             "Makeup", "Mix", "Stereo Link", "SC Source", "SC HPF", "SC LPF",
-	                             "Release Type", "GR Distortion"];
+	                             "Release Type", "GR Distortion", "Analogue Stereo"];
 
 	// The release behaviours of a parsed .node.json in the order of the "Release Type"
 	// parameter, or an empty array (a model with one behaviour).
@@ -235,9 +242,9 @@ namespace CompLens
 			return false;
 		}
 
-		if (doc.version != VERSION_1 && doc.version != VERSION_2 && doc.version != VERSION_3 && doc.version != VERSION_4)
+		if (doc.version != VERSION_1 && doc.version != VERSION_2 && doc.version != VERSION_3 && doc.version != VERSION_4 && doc.version != VERSION_5)
 		{
-			Console.print("CompLens: unsupported version " + doc.version + " (expected " + VERSION_1 + ", " + VERSION_2 + ", " + VERSION_3 + " or " + VERSION_4 + ")");
+			Console.print("CompLens: unsupported version " + doc.version + " (expected " + VERSION_1 + ", " + VERSION_2 + ", " + VERSION_3 + ", " + VERSION_4 + " or " + VERSION_5 + ")");
 			return false;
 		}
 
@@ -250,6 +257,8 @@ namespace CompLens
 			expectedLength = MODEL_LENGTH_V3;
 		else if (doc.version == VERSION_4)
 			expectedLength = MODEL_LENGTH_V4;
+		else if (doc.version == VERSION_5)
+			expectedLength = MODEL_LENGTH_V5;
 
 		if (!isDefined(data) || data.length != expectedLength)
 		{

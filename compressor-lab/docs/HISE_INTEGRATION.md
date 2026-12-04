@@ -79,12 +79,15 @@ usual control sets. See `complens/profiles.py` for the canonical definitions.
 | 11 | Stereo Link | 0..3 | 0 max, 1 mean, 2 independent, 3 sum (appended, so old values keep their meaning); default = the fitted link |
 | 12 | Output Drive | 0..12 | 0 disables the saturator |
 | 13 | GR Distortion | 0/1 | gain-reduction distortion off / on; default = the model's `gr_dist_enabled` |
+| 14 | Analogue Stereo | 0/1 | per-channel component-tolerance variant off / on; default = the model's `analog_stereo` (off) |
 
-`GR Distortion` is appended to the end of every profile (`la2a`, `fairchild`, `fet` and
-`vca` too), so existing indices do not change; in the `clone` profile it is index 13. The
+`GR Distortion` and, after it, `Analogue Stereo` are appended to the end of every profile (`la2a`,
+`fairchild`, `fet` and `vca` too), so existing indices do not change; in the `clone` profile they
+are indices 13 and 14. The
 `fairchild` Stereo Mode control also covers four values (0 Linked, 1 Dual Mono, 2 Independent,
-3 Sum). In the scriptnode `CompLensComp` node the toggle is parameter 14 (see the Revision 8
-section below), because that node has Bypass (12) and Release Type (13) in front of it.
+3 Sum). In the scriptnode `CompLensComp` node the toggles are parameters 14 (GR Distortion, see the
+Revision 8 section below) and 15 (Analogue Stereo, see the Revision 9 section), because that node
+has Bypass (12) and Release Type (13) in front of them.
 
 If HISE does not create the parameter controls automatically, add them in the
 SNEX parameter editor in exactly this order. The `ClassId` and `struct` name
@@ -95,7 +98,7 @@ parameters, not new user controls: `releaseMode`, `releaseAuto`,
 `releaseFastMs`, `releaseSlowMs`, `releaseMemoryMs`, `releaseAutoDepth` and
 `releaseAutoCurve` are set from `model.json` and are not added to the profile
 table. A generated export from an auto-release model therefore still has the
-same 14 clone controls (or the smaller profile set); only the baked DSP state
+same 15 clone controls (or the smaller profile set); only the baked DSP state
 changes. Hysteresis (`hysteresis_db`) is baked too and has no control.
 
 For a native wrapper, `UniversalCompressor::setParameter(int, float)` uses the
@@ -142,6 +145,69 @@ same index order, so it can be bound directly to a HISE parameter array.
   load. `CompLensComp.h` and `complens_loader.js` accept 335, 337, 537 and 545 floats; the node
   parameter **GR Distortion** is index 14 (after Release Type 13) and the file's `parameters`
   holds its default for a version 4 model.
+
+### Analogue Stereo (Revision 9, node format version 5)
+
+A real stereo unit is built from parts that are only equal within their tolerance, so L and R do
+not compress exactly the same. The model can carry a per-channel component-tolerance variant:
+`analog_offsets` = `{"L": {...}, "R": {...}}` with nine terms, made by
+`complens/analog_stereo.py` (`make_offsets(model, tolerance, seed)`, `apply_variant(...)`) from a
+part tolerance (0 < t <= 5 %) and an integer seed through the circuit (a 5 % part is not 5 % on
+every parameter; see `docs/wizard-design.md`, "Revision 9", for the table). The variant is off by
+default: the runtime parameter **Analogue Stereo** (0 off / 1 on, default = the model's
+`analog_stereo`) switches it. With the switch off, or a model without offsets, the output is
+bit-identical to a model without them. The mean of L and R is the measured model (dB terms
+sum to 0, factors multiply to 1).
+
+| term | unit | acts on |
+| --- | --- | --- |
+| `threshold_db` | dB | added to the channel's level in dB after the link and the hysteresis, before the gain computer |
+| `gr_scale` | factor | the gain cell applies `gr_scale * GR` (also in the GR distortion, the auto makeup and the signal a feedback detector sees); the reported GR is the applied one |
+| `gain_db` | dB | added to the output gain |
+| `attack_scale` | factor | every attack-type time: `attack_ms`, `opto_charge_ms` |
+| `release_scale` | factor | every release-type time: `release_ms`, the tau values of `release_taus_ms`, `release_fast_ms`, `release_slow_ms`, `release_memory_ms`, `hold_ms`, `opto_release_ms`; the linear rates (`release_lin_db_s`, `opto_lin_db_s`) are divided by it |
+| `detector_scale` | factor | `rms_window_ms` and `detector_release_ms` of the channel's detector (before the link) |
+| `gr_dist_scale` | factor | multiplies `gr_dist_k2` and `gr_dist_k3` |
+| `drive_scale` | factor | multiplies the tanh output drive |
+| `hyst_scale` | factor | multiplies `hysteresis_db` |
+
+Channel 0 of a stream with two or more channels is L and channel 1 is R; a mono stream and
+channels beyond the second use no offsets. The seed and tolerance are stored in the model
+(`analog_seed`, `analog_tolerance`) so a variant can be re-rolled; the DSP uses only the stored
+offsets and needs no random numbers. In `UniversalCompressor` (Python) the switch is
+`set_analog_stereo(bool)` (a change rebuilds the per-channel ballistics coefficients; the
+states carry over).
+
+- **Node format version 5** (567 floats) = version 4 + `[count (21), enabled, tolerance, seed,
+  9 x L, 9 x R]` (the nine terms in the order above, `model.ANALOG_TERMS`). The encoder writes
+  version 5 only when the model has `analog_offsets` (every other model is encoded exactly as
+  before); `encode(p, version=5)` forces it (a neutral block for a model without offsets).
+  Versions 1 to 4 still decode and load. `enabled` is the default of the node parameter; the
+  seed is informational (a float32, exact below 2**24). `CompLensComp.h` and
+  `complens_loader.js` accept 335, 337, 537, 545 and 567 floats; the node parameter
+  **Analogue Stereo** is index 15 (after GR Distortion 14) and the file's `parameters` holds its
+  default for a version 5 model.
+- The generated SNEX / C++ headers expose the **Analogue Stereo** parameter (the last index of
+  every profile). A model with `analog_offsets` gets the variant **baked in as constants** (the nine
+  terms of L and R) and renders it while the switch is on, in both headers: the detector, threshold,
+  attack / release coefficient sets (one set per channel, plain and extended release code, program
+  tables, hold, linear release, the opto branches), `gr_scale`, gain, GR distortion, drive and
+  hysteresis act exactly where they do in the runtime node (`CompLensCore.h`) and in Python. The
+  parameter switches the variant at run time (the channel states carry over; the applied GR and gain
+  step when it changes); channel 0 is L, channel 1 is R and a mono stream uses no offsets. With the
+  switch off the single (shared) model runs: the output is bit-identical to the header of the same
+  model without offsets, and a model without offsets generates exactly the text it did before
+  (apart from the appended parameter). In the SNEX header the member `geOut0` / `geOut1` is the GR
+  the gain cell applies (`gr0` / `gr1` stay the unscaled state); in the C++ header
+  `getGainReductionDb()` is the mean of the applied GR of the two channels.
+- C++ core and Python agree: `tools/cpp_parity/rev9_parity.py` (GR RMS <= 0.05 dB, output RMS
+  <= -80 dB relative to the output, every release mode, the four links, hysteresis / GR
+  distortion / tanh / RMS detector; switch off bit-identical to the version 4 build). The same
+  script (`--what headers`) tests both generated headers, SNEX compiled as plain C++ against a small
+  shim (`header_snex_shim.h`; not HISE's compiler, so the SNEX JIT itself is untested), on models
+  reduced to what the headers reproduce exactly, with GR RMS <= 0.05 dB and output <= -70 dB (the float32 headers are already
+  near -74 to -84 dB without offsets), plus bit-identity of the
+  switch off and of a mono stream.
 
 ### Release behaviours (node format version 3)
 

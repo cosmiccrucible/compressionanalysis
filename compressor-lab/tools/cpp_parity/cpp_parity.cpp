@@ -2,6 +2,7 @@
 //
 // usage: cpp_parity <model.f32> <in.wav> <out.wav> <gr.f32> [block=N] [switch=F:I,F:I,...]
 //                   [release=ms] [attack=ms] [link=N] [grdist=0|1] [grtoggle=F:V,F:V,...]
+//                   [analog=0|1] [antoggle=F:V,F:V,...]
 //
 //   model.f32   raw little-endian float32 flat model array (complens/node_format.py encode())
 //   in.wav      IEEE float32 WAV (1 or 2 channels), any sample rate
@@ -14,6 +15,8 @@
 //   link=N      node "Stereo Link" parameter: 0 max, 1 mean, 2 sum, 3 independent (default: the model's)
 //   grdist=V    node "GR Distortion" toggle, 0 / 1 (default: the model's gr_dist_enabled)
 //   grtoggle=.. GR Distortion toggles: at frame F (before that sample) call setGrDistortion(V)
+//   analog=V    node "Analogue Stereo" switch, 0 / 1 (default: the model's flag)
+//   antoggle=.. Analogue Stereo switches: at frame F (before that sample) call setAnalogStereo(V)
 //
 // Prints "frames N behaviours B" on success.
 #include "../../../hise/ThirdParty/src/CompLensCore.h"
@@ -132,8 +135,8 @@ int main(int argc, char** argv)
     struct Sw { long frame; int index; };
     std::vector<Sw> switches;
     double release = -1.0, attack = -1.0;
-    int link = -1, grdist = -1;
-    std::vector<Sw> toggles;
+    int link = -1, grdist = -1, analog = -1;
+    std::vector<Sw> toggles, antoggles;
     for (int a = 5; a < argc; ++a)
     {
         const std::string arg = argv[a];
@@ -147,8 +150,11 @@ int main(int argc, char** argv)
             link = std::atoi(arg.c_str() + 5);
         else if (arg.rfind("grdist=", 0) == 0)
             grdist = std::atoi(arg.c_str() + 7);
-        else if (arg.rfind("grtoggle=", 0) == 0)
+        else if (arg.rfind("analog=", 0) == 0)
+            analog = std::atoi(arg.c_str() + 7);
+        else if (arg.rfind("grtoggle=", 0) == 0 || arg.rfind("antoggle=", 0) == 0)
         {
+            std::vector<Sw>& dst = arg[0] == 'g' ? toggles : antoggles;
             const char* s = arg.c_str() + 9;
             while (*s)
             {
@@ -157,7 +163,7 @@ int main(int argc, char** argv)
                 if (*end != ':')
                     return 2;
                 const int v = static_cast<int>(std::strtol(end + 1, &end, 10));
-                toggles.push_back({ fr, v });
+                dst.push_back({ fr, v });
                 s = (*end == ',') ? end + 1 : end;
             }
         }
@@ -197,6 +203,8 @@ int main(int argc, char** argv)
         comp.setStereoLink(link);
     if (grdist >= 0)
         comp.setGrDistortion(grdist != 0);
+    if (analog >= 0)
+        comp.setAnalogStereo(analog != 0);
 
     const long frames = static_cast<long>(in.size() / static_cast<size_t>(channels));
     std::vector<std::vector<float>> planar(static_cast<size_t>(channels), std::vector<float>(static_cast<size_t>(frames)));
@@ -206,18 +214,22 @@ int main(int argc, char** argv)
     std::vector<float> gr(in.size());
     std::vector<float> grBlock(static_cast<size_t>(block) * static_cast<size_t>(channels));
     float* io[2];
-    size_t nextSw = 0, nextTg = 0;
+    size_t nextSw = 0, nextTg = 0, nextAn = 0;
     for (long pos = 0; pos < frames;)
     {
         while (nextSw < switches.size() && switches[nextSw].frame <= pos)
             comp.setReleaseBehaviour(switches[nextSw++].index);
         while (nextTg < toggles.size() && toggles[nextTg].frame <= pos)
             comp.setGrDistortion(toggles[nextTg++].index != 0);
+        while (nextAn < antoggles.size() && antoggles[nextAn].frame <= pos)
+            comp.setAnalogStereo(antoggles[nextAn++].index != 0);
         long n = std::min<long>(block, frames - pos);
         if (nextSw < switches.size())
             n = std::min<long>(n, switches[nextSw].frame - pos);
         if (nextTg < toggles.size())
             n = std::min<long>(n, toggles[nextTg].frame - pos);
+        if (nextAn < antoggles.size())
+            n = std::min<long>(n, antoggles[nextAn].frame - pos);
         for (int c = 0; c < channels; ++c)
             io[c] = planar[static_cast<size_t>(c)].data() + pos;
         comp.process(io, channels, nullptr, 0, static_cast<int>(n), grBlock.data());
