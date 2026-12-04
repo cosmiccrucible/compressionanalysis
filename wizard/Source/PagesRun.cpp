@@ -1,6 +1,13 @@
 #include "Pages.h"
 #include <cmath>
 
+namespace
+{
+    // A take recorded with the compressor switched out (e.g. dist_out, the bypass reference).
+    bool compressorOut (const wizard::PlanTake& t) { return t.settings["compressor"].toString() == "out"; }
+    constexpr double kOutMaxGrDb = 1.0;   // more GR than this with the compressor out: it is probably still in
+}
+
 //==============================================================================
 // LoopPage
 
@@ -460,7 +467,9 @@ void SessionPage::cardRecord()
     if (hwBusy)
         return;
     // Rest first: the calibration tone has just driven the unit; let it settle (longer for opto / auto).
-    restOverride = calib.verdict == "fail";
+    // No GR is expected with the compressor out: only GR (the compressor is still in) or a real failure
+    // (no markers / no signal / clipping) makes the take an override.
+    restOverride = compressorOut (*t) && ! calib.suggestNull ? calib.grDb > kOutMaxGrDb : calib.verdict == "fail";
     restEndMs = juce::Time::getMillisecondCounterHiRes() + restSeconds() * 1000.0;
     stage = Stage::Resting;
     hwBusy = true;
@@ -605,14 +614,25 @@ void SessionPage::cardUpdate()
                 bRecheck.setEnabled (true);
                 break;
             }
+            bRecheck.setEnabled (true);
+            bRecord.setEnabled (true);
+            // suggestNull: no markers / no signal / clipping - a real failure, shown with the normal verdict.
+            if (compressorOut (*t) && ! calib.suggestNull)
+            {
+                // Compressor out (bypass reference): no gain reduction is the expected result, not a failure.
+                text = "Compressor out: no gain reduction is expected (measured " + juce::String (calib.grDb, 1) + " dB).";
+                if (calib.grDb > kOutMaxGrDb)
+                    text << "\nThe unit still compresses: check that the compressor is switched out, then Re-check.";
+                bRecord.setButtonText (calib.grDb > kOutMaxGrDb ? "Accept and record" : "Record");
+                bSkip.setEnabled (t->optional);
+                break;
+            }
             text = "Compression at the reference level: " + juce::String (calib.grDb, 1) + " dB.   Verdict: "
                    + calib.verdict.toUpperCase();
             if (calib.suggestion.isNotEmpty())
                 text << "\nSuggestion: " << calib.suggestion;
             for (auto& r : calib.reasons)
                 text << "\n - " << r;
-            bRecheck.setEnabled (true);
-            bRecord.setEnabled (true);
             bRecord.setButtonText (calib.verdict == "ok" ? "Record" : calib.verdict == "warn" ? "Accept and record" : "Override and record");
             bSkip.setEnabled (t->optional);
             break;

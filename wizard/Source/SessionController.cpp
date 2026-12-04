@@ -111,6 +111,34 @@ void SessionController::resetMismatched()
     changed();
 }
 
+// Another project was opened or created: nothing of the previous project's plan may remain.
+void SessionController::clearPlan()
+{
+    // Every calibration / analysis still running belongs to the old project: its callback must see a stale
+    // epoch and drop the result instead of writing it into the new project.
+    for (auto& t : thePlan.takes)
+        bumpTake (t.id);
+    for (auto& e : takeEpochs)
+        ++e.second;
+    inFlight.clear();      // the new project's Analysing takes are re-queued by its loadPlan
+    ++projectEpoch;
+    forced.clear();
+    thePlan = Plan();
+    ++planEpoch;
+    ++phase2Epoch;
+    planDigest.clear();
+    phase2 = Phase2::None;
+    phase2Err.clear();
+    phase2Announced = false;
+    sessionLibs.clear();
+    deferredAnalysis.clear();
+    failures.clear();
+    prevStatus.clear();
+    replanFailedKey.clear();
+    screenNoticeText.clear();
+    changed();
+}
+
 // Loads plan.json. Statuses are NOT reset here: a take whose settings no longer match is reported by
 // mismatchedTakes() and only reset (after the user agreed) by resetMismatched().
 bool SessionController::loadPlan (juce::String& error)
@@ -872,13 +900,15 @@ void SessionController::queueAnalysis (const PlanTake& t)
     auto flag = alive;
     const auto taskCopy = t;
     const int ep = epochOf (t.id);
+    const int pe = projectEpoch;
     deps.bg->push ({ "analyze-take", "--project", P.dir().getFullPathName(), "--take", dir.getFullPathName(), "--json" },
-                   [this, flag, taskCopy, dir, ep] (int code, const juce::StringArray& lines)
+                   [this, flag, taskCopy, dir, ep, pe] (int code, const juce::StringArray& lines)
                    {
                        if (! *flag)
                            return;
                        --bgPending;
-                       inFlight.erase (taskCopy.id);
+                       if (pe == projectEpoch)   // an old project's analysis must not clear the new project's entry
+                           inFlight.erase (taskCopy.id);
                        if (ep != epochOf (taskCopy.id))
                        {
                            log ("Analysis of " + taskCopy.id + " ignored: the take or its probes changed meanwhile.");

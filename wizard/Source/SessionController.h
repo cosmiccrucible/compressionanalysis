@@ -60,6 +60,7 @@ namespace wizard
 
         // ---- plan and status ----
         bool loadPlan (juce::String& error);      // plan.json; resets statuses of takes whose settings changed
+        void clearPlan();                          // another project: forget the previous plan and its probes
         const Plan& plan() const { return thePlan; }
         bool isActive (const PlanTake&) const;     // required, or optional and ticked
         TakeStatus status (const PlanTake&) const;
@@ -191,6 +192,7 @@ namespace wizard
         std::vector<juce::String> deferredAnalysis;
         std::vector<std::function<void()>> waiters;
         LambdaTimer waitTimer, autoTimer, replanTimer;
+        int projectEpoch = 0;              // bumped by clearPlan (another project opened)
         int planEpoch = 0;                 // bumped whenever a plan is loaded; a stale replan result is dropped
         juce::String planDigest;           // MD5 of plan.json as loaded
         bool replanActive = false;

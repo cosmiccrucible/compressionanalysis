@@ -11,6 +11,7 @@ public:
     ~MainComponent() override;
     void resized() override;
     void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;   // clicks on the step tabs
 
 private:
     friend class wizard::ScreenshotRunner;
@@ -18,6 +19,9 @@ private:
     void refreshNav();
     int neighbour (int from, int dir) const;   // next / previous page that is not skipped, or -1
     void jumpToFirstIncomplete();
+    bool canGoTo (int index) const;            // a step tab may be clicked: back to any page, forward past done pages
+    void goTo (int index);
+    static constexpr int kUnitPage = 3;        // the questionnaire: replans and asks about retakes when left forward
     void openSettings();
 
     AppContext ctx;

@@ -372,6 +372,17 @@ public:
     void resized() override;
     void refresh();
     void startRun();   // the Start button (plugin)
+    // Another project was opened: the hardware card's take and calibration belonged to the old one.
+    void projectOpened()
+    {
+        if (hwBusy)
+            return;
+        cardId.clear();
+        stage = Stage::Idle;
+        calib = {};
+        restOverride = false;
+        userNotice.clear();
+    }
 private:
     int getNumRows() override { return (int) ctx.session.plan().takes.size(); }
     juce::Component* refreshComponentForCell (int row, int col, bool selected, juce::Component* existing) override;

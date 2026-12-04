@@ -108,8 +108,19 @@ private:
              {
                  hwPlanDone = false;
                  juce::String err;
+                 const bool isNew = ! outDir.getChildFile ("hw_project").getChildFile ("project.json").existsAsFile();
                  if (! ctx().openProject (outDir.getChildFile ("hw_project"), err))
                      print ("open hw: " + err);
+                 // A new project lands on Source (page index 1); the step tabs allow back, and forward past done pages.
+                 if (! isNew)
+                     print ("new project check skipped: hw_project already exists");
+                 else
+                 {
+                     juce::String tabs;
+                     for (int i = 0; i < 8; ++i)
+                         tabs << (main->canGoTo (i) ? "1" : "0");
+                     print ("new project page " + juce::String (main->current) + " (expected 1), tabs reachable " + tabs);
+                 }
                  auto q = Project::defaultQuestionnaire();
                  auto rel = q["release"];
                  juce::Array<juce::var> fixed;

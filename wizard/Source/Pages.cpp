@@ -82,6 +82,7 @@ bool AppContext::openProject (const juce::File& dir, juce::String& error)
         }
     }
     syncSession (nullptr);
+    session.clearPlan();   // a new project has no plan; a resumed one loads its own below
     juce::String perr;
     if (project.planFile().existsAsFile() && ! session.loadPlan (perr))
         log ("Plan not loaded: " + perr);

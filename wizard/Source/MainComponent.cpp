@@ -26,6 +26,7 @@ MainComponent::MainComponent()
     {
         stepLabels[i].setText (juce::String (i + 1) + ". " + pages[i]->title(), juce::dontSendNotification);
         stepLabels[i].setJustificationType (juce::Justification::centred);
+        stepLabels[i].addMouseListener (this, false);
         addAndMakeVisible (stepLabels[i]);
         addChildComponent (pages[i]);
     }
@@ -65,17 +66,21 @@ MainComponent::MainComponent()
     {
         if (ctx.usePlugin() && ctx.plugin != nullptr)
             source.openEditor();
-        jumpToFirstIncomplete();
+        session.projectOpened();
+        // A new project starts with the default source (hardware) and an open audio device, so Source and
+        // Audio already count as done: land on Source so the user picks it. A resumed project resumes.
+        if (! ctx.project.existedOnOpen())
+            showPage (1);
+        else
+            jumpToFirstIncomplete();
     };
 
     bBack.onClick = [this] { const int p = neighbour (current, -1); if (p >= 0) showPage (p); };
     bNext.onClick = [this]
     {
         const int n = neighbour (current, +1);
-        if (n < 0)
-            return;
-        const int from = current;
-        pages[(size_t) current]->leaveForward ([this, n, from] { if (current == from) showPage (n); });
+        if (n >= 0)
+            goTo (n);
     };
     bGear.onClick = [this] { openSettings(); };
 
@@ -119,6 +124,52 @@ int MainComponent::neighbour (int from, int dir) const
     return -1;
 }
 
+bool MainComponent::canGoTo (int index) const
+{
+    if (index < 0 || index >= 8 || index == current || pages[index]->isSkipped())
+        return false;
+    if (pages[current]->isBusy() || ctx.busy)
+        return false;
+    if (index < current)
+        return true;
+    // Forward: every page from here up to the target must be done (the same rule as pressing Next repeatedly).
+    for (int i = current; i < index; ++i)
+        if (! pages[i]->isSkipped() && ! pages[i]->isDone())
+            return false;
+    return true;
+}
+
+void MainComponent::goTo (int index)
+{
+    if (! canGoTo (index))
+        return;
+    if (index < current)
+    {
+        showPage (index);
+        return;
+    }
+    // Jumping past the Unit page would skip its replan and the retake prompt (they run in its leaveForward):
+    // when the plan is stale or recorded takes no longer match it, stop on the Unit page instead.
+    if (current < kUnitPage && index > kUnitPage && ! pages[kUnitPage]->isSkipped()
+        && (! ctx.planUpToDate() || ! ctx.session.mismatchedTakes().empty()))
+        index = kUnitPage;
+    // Leaving forward lets the page finish its work first (the Unit page replans when its form changed); the
+    // replan can change which pages are done, so the target is checked again afterwards.
+    const int from = current;
+    pages[(size_t) current]->leaveForward ([this, index, from]
+    {
+        if (current == from)
+            showPage (canGoTo (index) ? index : neighbour (from, +1));
+    });
+}
+
+void MainComponent::mouseUp (const juce::MouseEvent& e)
+{
+    for (int i = 0; i < 8; ++i)
+        if (e.eventComponent == &stepLabels[i] && stepLabels[i].getLocalBounds().contains (e.getPosition()))
+            goTo (i);
+}
+
 void MainComponent::jumpToFirstIncomplete()
 {
     int target = 0;
@@ -154,6 +205,8 @@ void MainComponent::refreshNav()
         stepLabels[i].setColour (juce::Label::backgroundColourId,
                                  i == current ? juce::Colours::steelblue : done ? juce::Colour (0xff2e6b3a) : juce::Colour (0xff3a3d42));
         stepLabels[i].setColour (juce::Label::textColourId, skipped ? juce::Colours::grey : juce::Colours::white);
+        const bool reachable = canGoTo (i);
+        stepLabels[i].setMouseCursor (reachable ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     }
     auto& p = *pages[current];
     titleLabel.setText (juce::String (current + 1) + ". " + p.title(), juce::dontSendNotification);
