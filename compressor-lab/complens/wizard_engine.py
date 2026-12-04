@@ -52,7 +52,7 @@ import numpy as np
 
 from .audio import read_wav, write_wav
 
-LIBRARY_VERSION = 2          # 2: added the "screen" probe (release-memory screen)
+LIBRARY_VERSION = 3          # 2: "screen" probe; 3: hysteresis / detector / stereo_link session probes
 CAL_LEVEL_DB = -18.0
 CAL_TONE_S = 3.0
 CAL_SILENCE_S = 2.0
@@ -63,7 +63,9 @@ GR_OK = (4.0, 18.0)
 GR_WARN = (1.0, 25.0)
 GR_TARGET_DB = 10.0
 GR_PER_DB_THRESHOLD = 0.75   # approximate GR change per dB of threshold move
-SESSION_KINDS = ("dynamics", "attack", "distortion")
+SESSION_KINDS = ("dynamics", "attack", "distortion", "hysteresis", "detector", "stereo_link")
+DEFAULT_SESSION_KINDS = ("dynamics", "attack", "distortion", "hysteresis", "detector")
+REV8_PROBES = ("hysteresis", "detector", "stereo_link")     # Revision 8 session probes (analysed per take)
 
 
 class WizardError(Exception):
@@ -476,6 +478,21 @@ def make_session_probes(model_path: Path, out: Path, sr: int, kinds: list[str],
             wav, man_path, man = write_distortion_probe(
                 d, params, DistortionConfig(sample_rate=sr), markers=True, bit_depth=bits)
             purpose = "distortion probe (record twice: compressor in and out)"
+        elif kind == "hysteresis":
+            from .hysteresis_probe import HysteresisConfig, write_hysteresis_probe
+            wav, man_path, man = write_hysteresis_probe(
+                d, params, HysteresisConfig(sample_rate=sr), markers=True, bit_depth=bits)
+            purpose = "hysteresis probe: 1 kHz staircase up and down at two dwell times"
+        elif kind == "detector":
+            from .detector_probe import DetectorConfig, write_detector_probe
+            wav, man_path, man = write_detector_probe(
+                d, params, DetectorConfig(sample_rate=sr), markers=True, bit_depth=bits)
+            purpose = "detector probe: 1 kHz carrier amplitude-modulated 0.3 to 100 Hz"
+        elif kind == "stereo_link":
+            from .stereo_link_probe import StereoLinkConfig, write_stereo_link_probe
+            wav, man_path, man = write_stereo_link_probe(
+                d, params, StereoLinkConfig(sample_rate=sr), markers=True, bit_depth=bits)
+            purpose = "stereo link probe (2 channels): channel B stepped against channel A"
         else:
             raise WizardError(f"unknown probe kind {kind!r}; use {', '.join(SESSION_KINDS)}")
         probes[kind] = {"wav": _rel(wav, out), "manifest": _rel(man_path, out),
@@ -517,9 +534,25 @@ def _plan_modes(project: Path) -> list[str]:
     return modes
 
 
+def _plan_has_probe(project: Path, kind: str) -> bool:
+    p = project / "plan.json"
+    if not p.exists():
+        return False
+    try:
+        return any(t.get("probe") == kind for t in json.loads(p.read_text(encoding="utf-8")).get("takes", []))
+    except (ValueError, AttributeError):
+        return False
+
+
 def cmd_make_session_probes(args: argparse.Namespace) -> int:
     def body(a: argparse.Namespace) -> tuple[int, dict[str, Any]]:
-        kinds = [k.strip() for k in a.kinds.split(",") if k.strip()]
+        if a.kinds is None:
+            kinds = list(DEFAULT_SESSION_KINDS)
+            # the stereo link probe only when the plan has a stereo take (2 channels: large file)
+            if a.project and _plan_has_probe(Path(a.project).resolve(), "stereo_link"):
+                kinds.append("stereo_link")
+        else:
+            kinds = [k.strip() for k in a.kinds.split(",") if k.strip()]
         if not kinds:
             raise WizardError("--kinds is empty")
         for k in kinds:
@@ -619,6 +652,21 @@ def _positions(section: Any, key: str, name: str) -> tuple[list[float], Optional
     return fixed, cont
 
 
+def _questionnaire_channels(v: Any) -> int:
+    """1 (mono) or 2 (stereo). A missing value is mono; the older app wrote "mono" / "stereo"."""
+    if v is None:
+        return 1
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s in ("", "mono", "1"):
+            return 1
+        if s in ("stereo", "2"):
+            return 2
+    elif _is_num(v) and v in (1, 2):
+        return int(v)
+    raise WizardError(f"questionnaire.channels must be 1 (mono) or 2 (stereo) (got {v!r})")
+
+
 def normalize_questionnaire(q: Any) -> dict[str, Any]:
     """Validate a questionnaire and return a normalised copy. Raises WizardError."""
     if not isinstance(q, dict):
@@ -693,6 +741,7 @@ def normalize_questionnaire(q: Any) -> dict[str, Any]:
     if ref_ratio is not None and not (_is_num(ref_ratio) and ref_ratio > 0):
         raise WizardError("questionnaire.reference.ratio must be a positive number")
 
+    channels = _questionnaire_channels(q.get("channels"))
     size = q.get("plan_size", "full")
     if size not in ("quick", "full"):
         raise WizardError(f"questionnaire.plan_size must be \"quick\" or \"full\" (got {size!r})")
@@ -707,6 +756,7 @@ def normalize_questionnaire(q: Any) -> dict[str, Any]:
         "attack": {"fixed": atk_fixed, "continuous": atk_cont},
         "ratio": {"fixed": rat_fixed, "continuous": rat_cont},
         "modes": modes,
+        "channels": channels,
         "reference": {"behaviour": behaviour, "release_s": rel_s,
                       "attack_ms": None if ref_atk is None else float(ref_atk),
                       "ratio": None if ref_ratio is None else float(ref_ratio)},
@@ -739,6 +789,15 @@ def _estimate_duration(kind: str, sr: int) -> float:
         elif kind == "distortion":
             from .distortion_probe import DistortionConfig, build_distortion_probe
             audio, man = build_distortion_probe(nominal, DistortionConfig(sample_rate=sr))
+        elif kind == "hysteresis":
+            from .hysteresis_probe import HysteresisConfig, build_hysteresis_probe
+            return float(build_hysteresis_probe(nominal, HysteresisConfig(sample_rate=sr), markers=True)[1]["duration"])
+        elif kind == "detector":
+            from .detector_probe import DetectorConfig, build_detector_probe
+            return float(build_detector_probe(nominal, DetectorConfig(sample_rate=sr), markers=True)[1]["duration"])
+        elif kind == "stereo_link":
+            from .stereo_link_probe import StereoLinkConfig, build_stereo_link_probe
+            return float(build_stereo_link_probe(nominal, StereoLinkConfig(sample_rate=sr), markers=True)[1]["duration"])
         else:
             raise WizardError(f"unknown probe kind {kind!r}")
     return float(add_markers(audio, man, sr)[1]["duration"])
@@ -826,7 +885,8 @@ MEMORY_VERDICTS = ("memory", "inconclusive")
 
 
 def _plan_mode(nq: dict[str, Any], mode: Optional[str], tag: str,
-               verdicts: Optional[dict[str, Any]] = None) -> tuple[list, list, list]:
+               verdicts: Optional[dict[str, Any]] = None,
+               stereo_io: bool = False) -> tuple[list, list, list]:
     """(screen takes, phase-1 groups, phase-2 groups) for one mode. A group is a list of
     takes (a sweep sorted by its knob, or a fixed sequence); the reference take is
     returned as the first phase-1 group. Internal keys start with an underscore.
@@ -1004,16 +1064,30 @@ def _plan_mode(nq: dict[str, Any], mode: Optional[str], tag: str,
                         optional=True),
                    take("dist_out", 2, "distortion", base(compressor="out"),
                         "distortion, compressor out (bypass reference)", optional=True)])
+    # phase 2: Revision 8 (all at the reference setting; planned from the reference model)
+    p2.append([take("hyst", 2, "hysteresis", base(),
+                    "hysteresis: 1 kHz staircase up and down at two dwell times", optional=True)])
+    p2.append([take("det", 2, "detector", base(),
+                    "detector response: 1 kHz carrier modulated 0.3 to 100 Hz", optional=True)])
+    if nq.get("channels", 1) == 2 and stereo_io:
+        p2.append([take("stereo", 2, "stereo_link", base(),
+                        "stereo link: channel B stepped against channel A (two channels)", optional=True,
+                        note="Patch both channels (L and R in and out); leave any stereo link or "
+                             "dual-mono switch as you normally use the unit.")])
     return screens, [[ref_take]] + p1, p2
 
 
 def build_plan(nq: dict[str, Any], library: Optional[dict[str, Any]], sr: int,
                verdicts: Optional[dict[str, Any]] = None,
-               keep: Optional[dict[str, dict[str, Any]]] = None) -> dict[str, Any]:
+               keep: Optional[dict[str, dict[str, Any]]] = None,
+               stereo_io: bool = False) -> dict[str, Any]:
     """The take list. ``verdicts``: screen take id -> {verdict, duration_ratio, history_ratio,
     residual_diff_db} for the screens already analysed (changes the reference probe and
     whether the dynamics takes are required). ``keep``: previous plan entries of done takes;
-    one is carried over (re-indexed only) when the new entry has the same settings and mode."""
+    one is carried over (re-indexed only) when the new entry has the same settings and mode.
+    ``stereo_io``: the source can play and record two channels (a plugin with a stereo main bus,
+    or hardware with a second output / input pair); the stereo link take is planned only when the
+    questionnaire says ``channels`` 2 and this is true."""
     modes: list[Optional[str]] = list(nq["modes"]) or [None]
     tags = {m: ("" if m is None else "_" + _slug(m)) for m in modes}
     if len(set(tags.values())) != len(tags):
@@ -1030,7 +1104,7 @@ def build_plan(nq: dict[str, Any], library: Optional[dict[str, Any]], sr: int,
     phase1: list[dict[str, Any]] = []
     phase2: list[dict[str, Any]] = []
     for m in modes:
-        screens, g1, g2 = _plan_mode(nq, m, tags[m], verdicts)
+        screens, g1, g2 = _plan_mode(nq, m, tags[m], verdicts, stereo_io)
         first = g1[0][0]
         ordered = [first] + _order_groups(g1[1:], first["settings"])
         all_screens += screens
@@ -1066,6 +1140,7 @@ def build_plan(nq: dict[str, Any], library: Optional[dict[str, Any]], sr: int,
     total = sum(float(t["est_duration_s"]) for t in out_takes)
     screen_ids = [t["id"] for t in out_takes if t["probe"] == "screen"]
     return {"version": 1, "sample_rate": int(sr), "plan_size": nq["plan_size"],
+            "channels": nq.get("channels", 1), "stereo_io": bool(stereo_io),
             "takes": out_takes, "est_total_s": round(total, 1),
             "replan_after": screen_ids,
             "screen_verdicts": {k: {f: v.get(f) for f in ("verdict", "duration_ratio",
@@ -1163,7 +1238,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
             verdicts = _project_verdicts(project, nq)
             prev = Path(a.out) if Path(a.out).exists() else project / "plan.json"
             keep = _done_entries(project, prev)
-        plan = build_plan(nq, lib, sr, verdicts, keep)
+        if a.stereo_io is not None:
+            stereo_io = a.stereo_io.strip().lower() in ("1", "true", "yes", "on")
+        else:       # the app writes "stereo_io" into project.json (AppContext::stereoIo, written by runPlan)
+            stereo_io = bool(data.get("stereo_io")) if isinstance(data, dict) else False
+        plan = build_plan(nq, lib, sr, verdicts, keep, stereo_io)
         _write_json(a.out, plan)
         print(plan_table(plan))
         if verdicts:
@@ -1449,6 +1528,44 @@ def _fields_distortion(res: dict[str, Any], bypass_used: bool) -> dict[str, Any]
     return dict(list(out.items())[:8])
 
 
+def _analyze_rev8(kind: str, project: Path, probe: Path, recorded: Path, manifest: Path,
+                  mode: Optional[str], adir: Path) -> dict[str, Any]:
+    """Analysis of a hysteresis / detector / stereo link take; writes the analysis JSON to ``adir``.
+    The result has ``valid`` (false: no signal or wrong wiring, ``reasons`` says why)."""
+    if kind == "hysteresis":
+        from .hysteresis_probe import analyze_hysteresis, save_hysteresis
+        res = analyze_hysteresis(probe, recorded, manifest)
+        save_hysteresis(res, adir)
+    elif kind == "detector":
+        from .detector_probe import analyze_detector, save_detector
+        res = analyze_detector(probe, recorded, manifest)
+        save_detector(res, adir)
+    else:
+        from .stereo_link_probe import analyze_stereo_link, save_stereo_link
+        mp = _reference_model_for(project, mode)
+        if mp is None:
+            raise WizardError("no reference model in the project; analyse the reference take first "
+                              "(the stereo link is classified against its model)")
+        res = analyze_stereo_link(probe, recorded, _load_params(mp), manifest)
+        save_stereo_link(res, adir)
+    return res
+
+
+def _fields_rev8(kind: str, res: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {"valid": res.get("valid", True)}
+    if kind == "hysteresis":
+        for k in ("verdict", "width_short_db", "width_long_db", "width_ratio"):
+            out[k] = res.get(k)
+    elif kind == "detector":
+        fo = res.get("first_order") or {}
+        out.update(h0=fo.get("h0"), tau_ms=fo.get("tau_ms"), corner_hz=fo.get("corner_hz"),
+                   rates=len([r for r in res.get("rates", []) if r.get("valid")]))
+    else:
+        for k in ("link", "ambiguous", "margin_db", "confidence", "correlation_effect_db"):
+            out[k] = res.get(k)
+    return out
+
+
 def _find_pair_take(project: Path, take_dir: Path, tj: dict[str, Any],
                     want: str) -> Optional[Path]:
     """recorded.wav of the other distortion take (want = "in" or "out") of the same mode."""
@@ -1517,7 +1634,7 @@ def analyze_one(project: Path, take_dir: Path, validate: bool = True,
     from .report import write_report
     tj = _read_json(take_dir / "take.json")
     kind = tj.get("probe")
-    if kind not in ("main", "main_long", "screen", "dynamics", "attack", "distortion"):
+    if kind not in ("main", "main_long", "screen", "dynamics", "attack", "distortion") + REV8_PROBES:
         raise WizardError(f"{take_dir / 'take.json'}: unknown probe kind {kind!r}")
     adir = take_dir / "analysis"
     adir.mkdir(parents=True, exist_ok=True)
@@ -1587,6 +1704,17 @@ def analyze_one(project: Path, take_dir: Path, validate: bool = True,
             save_attack(res, adir)
             summary["fields"] = _fields_attack(res)
             mk = res.get("markers")
+        elif kind in REV8_PROBES:
+            res = _analyze_rev8(kind, project, probe, recorded, manifest, mode, adir)
+            summary["fields"] = _fields_rev8(kind, res)
+            mk = res.get("markers")
+            summary["warnings"] = [str(w) for w in res.get("warnings", [])]
+            if res.get("valid") is False:       # no signal / wrong wiring: the take is not usable
+                summary["markers"] = _marker_info(mk)
+                summary["ok"] = False
+                summary["reasons"] += [str(r) for r in (res.get("reasons") or ["invalid take"])]
+                _write_summary(adir, summary)
+                return 2, summary
         else:  # distortion
             from .distortion_probe import analyze_distortion, save_distortion
             man_d = _read_json(manifest)
@@ -2277,7 +2405,7 @@ def fit_release_memory(project: Path, rows: list[dict[str, Any]], budget_s: floa
     for r in dyn:
         _, form, variants, joint = _fit_plan(r)
         total += (len(variants) + (2.5 if joint else 0)) * budget_s + 2 * min(budget_s, 20.0)
-    ticker = _FitTicker(progress, total, dev.type)
+    ticker = _FitTicker(progress, total, dev.type, hi=REFINE_BAND[0])
     try:
         for r in dyn:
             tid = str(r["id"])
@@ -2325,6 +2453,521 @@ def _dyn_skip(rows: list[dict[str, Any]], memory: dict[str, Any]) -> dict[str, s
     return out
 
 
+# ---------------------------------------------------------------------------
+# Revision 8: detector, GR distortion, hysteresis and stereo link in the final model
+# ---------------------------------------------------------------------------
+# Order and why: the release fits (above) run on the reference model's static curve and detector, and
+# their cache keys on that static signature. The detector is therefore refined AFTER them, on the final
+# model (reference blocks + fitted release behaviours, default behaviour rendered): changing the
+# reference model's detector first would change the static signature and invalidate every cached release
+# fit, and would need analysis/model.json rewritten. Known limit: a release fitted under the old detector
+# is not re-fitted under a new one (the report says so when the detector changed). Then GR distortion
+# (reference model + dist_in / dist_out analysis), hysteresis (final model with the new detector; the
+# release behaviour is rendered, so a slow release is not counted as hysteresis) and the stereo link.
+# Each stage is guarded: a failure becomes a note and never stops the export.
+
+REV8_FIT_VERSION = 2             # bump when the stages below change (invalidates cached results)
+HYST_GRID_STEP_DB = 1.0          # coarse h grid of fit_hysteresis (it refines around the minimum)
+HYST_REFINE_ITERS = 7
+REFINE_BAND = (0.75, 0.90)       # PROGRESS fractions of the whole refine stage
+STEREO_LINKS = ("max", "mean", "sum", "independent")
+
+
+def _model_sig(model: Any) -> int:
+    """crc32 of the model dict (the same recipe as opto_fit._static_signature, without importing it)."""
+    import zlib
+    return zlib.crc32(json.dumps(model.to_dict(), sort_keys=True, default=_jsonable).encode())
+
+
+def _file_hash(path: Path) -> str:
+    import hashlib
+    return hashlib.sha1(Path(path).read_bytes()).hexdigest()[:16]
+
+
+def _rev8_cached(project: Path, kind: str, parts: list, refit: bool, run: Callable[[], Any],
+                 log: Callable[[str], None], label: str) -> tuple[dict[str, Any], bool]:
+    """``(result, was_cached)``. The result of ``run()`` is stored as JSON (never pickle) in
+    ``<project>/cache/fits/rev8_<kind>_<key>.json`` keyed by the full input list ``parts`` (static
+    signature, analysis hash, form, version ...) and REV8_FIT_VERSION; a corrupt or foreign entry is
+    ignored and recomputed. Cached and fresh results are the same JSON round trip."""
+    import hashlib
+    key = hashlib.sha1(repr([REV8_FIT_VERSION, kind] + parts).encode()).hexdigest()
+    path = project / "cache" / "fits" / f"rev8_{kind}_{key[:20]}.json"
+    if path.exists() and not refit:
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            if (isinstance(d, dict) and d.get("key") == key and d.get("version") == REV8_FIT_VERSION
+                    and isinstance(d.get("result"), dict)):
+                log(f"  {label}: cached")
+                return d["result"], True
+        except (OSError, ValueError):
+            pass
+    res = json.loads(json.dumps(_clean(run()), default=_jsonable))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"version": REV8_FIT_VERSION, "key": key, "result": res}), encoding="utf-8")
+    tmp.replace(path)
+    return res, False
+
+
+def _rev8_take(project: Path, rows: list[dict[str, Any]], probe: str, name: str,
+               pred: Optional[Callable[[dict[str, Any]], bool]] = None
+               ) -> tuple[Optional[dict[str, Any]], str]:
+    """``(row, note)``: the first analysed ok take of the probe kind (row None with the reason when there
+    is none: not planned / not recorded / failed)."""
+    cand = [r for r in rows if r.get("probe") == probe and (pred is None or pred(r))]
+    if not cand:
+        return None, f"not measured: no {name} take in the project"
+    good = [r for r in cand if r.get("ok") and r.get("analysis")]
+    if good:
+        return good[0], ""
+    r = cand[0]
+    why = "; ".join(str(x) for x in (r.get("reasons") or [])) or str(r.get("status", "not analysed"))
+    return None, f"not measured: take {r.get('id')} is {r.get('status')} ({why})"
+
+
+def _rev8_probe_files(project: Path, row: dict[str, Any]) -> tuple[Path, Path]:
+    tj = _read_json(project / "takes" / str(row["folder"]) / "take.json")
+    return resolve_take_path(project, tj["probe_wav"]), resolve_take_path(project, tj["probe_manifest"])
+
+
+def _rev8_detector(project: Path, model: Any, row: dict[str, Any], refit: bool,
+                   log: Callable[[str], None]) -> tuple[Any, dict[str, Any]]:
+    import dataclasses
+    from . import detector_probe as dp
+    from .model import UniversalCompressor
+    adir = project / row["analysis"]
+    res = _read_json(adir / "detector.json")
+    probe, man_path = _rev8_probe_files(project, row)
+    manifest = _read_json(man_path)
+    audio, sr = read_wav(probe)
+    x = audio[:, :1].astype(np.float64)
+    rates = res.get("rates") or []
+
+    def run() -> dict[str, Any]:
+        memo: dict[str, np.ndarray] = {}
+
+        def simulate(params: dict[str, Any]) -> np.ndarray:
+            m = dataclasses.replace(model, **params)
+            _, gr = UniversalCompressor(m, sr, 1).process(x, record_gr=True)
+            g = np.asarray(gr, dtype=np.float64)[:, 0]
+            memo[json.dumps(params, sort_keys=True)] = dp.transfer_from_gr(g, manifest, sr)
+            return g
+
+        fit = dp.fit_detector(simulate, res, manifest=manifest)
+        applied = dict(fit["best"]["params"]) if fit["improved"] else {}
+        h_cur = memo["{}"]
+        h_fin = memo[json.dumps(applied, sort_keys=True)]
+        table = []
+        for i, r in enumerate(rates):
+            if not r.get("valid"):
+                continue
+            row_t = {"rate_hz": r["rate_hz"], "meas_mag": r.get("mag"), "meas_phase_deg": r.get("phase_deg"),
+                     "model_mag": float(abs(h_cur[i])), "model_phase_deg": float(np.degrees(np.angle(h_cur[i])))}
+            if applied:
+                row_t.update(fit_mag=float(abs(h_fin[i])), fit_phase_deg=float(np.degrees(np.angle(h_fin[i]))))
+            table.append(row_t)
+        return {"fit": {k: fit[k] for k in ("best", "current", "improvement", "improved", "criteria",
+                                            "candidates")},
+                "applied": applied or None, "table": table}
+
+    parts = [_model_sig(model), _file_hash(adir / "detector.json"), _file_hash(man_path), "detector", dp.VERSION]
+    out, cached = _rev8_cached(project, "detector", parts, refit, run, log, f"detector fit {row['id']}")
+    info = {"measured": True, "take": row["id"], "cached": cached, "valid": True, **out,
+            "first_order": res.get("first_order"), "current_detector": {
+                "detector": model.detector, "rms_window_ms": model.rms_window_ms,
+                "detector_release_ms": model.detector_release_ms}}
+    if out.get("applied"):
+        model = dataclasses.replace(model, **out["applied"])
+        info["note"] = ("the detector was changed to " + ", ".join(f"{k} = {v}" for k, v in out["applied"].items())
+                        + "; the release behaviours were fitted under the previous detector")
+    else:
+        info["note"] = "the current detector is kept (no candidate improved the transfer error enough)"
+    return model, info
+
+
+def _rev8_gr_distortion(project: Path, ref_model: Any, model: Any, row: dict[str, Any], refit: bool,
+                        log: Callable[[str], None], refine_dir: Path) -> tuple[Any, dict[str, Any]]:
+    import dataclasses
+    import tempfile
+    from . import gr_distortion_fit as gf
+    adir = project / row["analysis"]
+    dpath = adir / "distortion.json"
+    dist = gf.load_distortion(dpath)
+    probe, _ = _rev8_probe_files(project, row)
+    dist["probe"] = str(probe)          # the take's own (re-rooted) probe, not the path of the first machine
+    bypass = dist.get("bypass") is not None
+
+    def run() -> dict[str, Any]:
+        ref, why = None, None
+        cache = project / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache, prefix="rev8_ref_") as td:
+            try:
+                ref = gf.reference_analysis(dist, ref_model, td)
+            except Exception as exc:  # noqa: BLE001 - the fit then runs without the reference subtraction
+                why = f"{type(exc).__name__}: {exc}"
+            res = gf.gr_distortion_fit(dist, ref_model, reference=ref)
+        res["reference_error"] = why
+        return res
+
+    parts = [_model_sig(ref_model), _file_hash(dpath), "gr_distortion", gf.VERSION, bypass]
+    res, cached = _rev8_cached(project, "grdist", parts, refit, run, log, f"GR distortion fit {row['id']}")
+    refine_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(refine_dir / "gr_distortion_fit.json", res)
+    mf = res.get("model_fields") or {}
+    enabled = bool(mf.get("gr_dist_enabled", res.get("enabled", False)))
+    model = dataclasses.replace(
+        model, gr_dist_enabled=enabled,
+        gr_dist_k2=[float(v) for v in mf.get("gr_dist_k2", [0.0, 0.0])][:2],
+        gr_dist_k3=[float(v) for v in mf.get("gr_dist_k3", [0.0, 0.0])][:2],
+        gr_dist_dc_hz=float(mf.get("gr_dist_dc_hz", model.gr_dist_dc_hz)))
+    chk = res.get("carrier_check") or {}
+    info = {"measured": True, "take": row["id"], "cached": cached, "enabled": enabled,
+            "method": res.get("method"), "bypass_used": bypass,
+            "k2": res.get("k2"), "k3": res.get("k3"), "fit_k2": res.get("fit_k2"), "fit_k3": res.get("fit_k3"),
+            "k2_se": res.get("k2_se"), "k3_se": res.get("k3_se"),
+            "explained": res.get("explained"), "quad_ratio": res.get("quad_ratio"),
+            "quad_rms_dbc": res.get("quad_rms_dbc"),
+            "n_steps": res.get("n_steps"), "n_active_steps": res.get("n_active_steps"),
+            "n_above_floor": res.get("n_above_floor"), "reasons": res.get("reasons") or [],
+            "carriers_hz": res.get("carriers_hz"), "per_carrier": res.get("per_carrier") or {},
+            "carrier_check": {k: chk.get(k) for k in ("consistent", "max_relative_spread", "tolerance")} if chk else None,
+            "carrier_fallback": bool(res.get("carrier_fallback")),
+            "reference_subtracted": bool(res.get("reference_subtracted")),
+            "reference_error": res.get("reference_error"), "warnings": res.get("warnings") or [],
+            "model_fields": {"gr_dist_enabled": enabled, "gr_dist_k2": list(model.gr_dist_k2),
+                             "gr_dist_k3": list(model.gr_dist_k3), "gr_dist_dc_hz": model.gr_dist_dc_hz}}
+    info["note"] = ("GR distortion enabled: " if enabled else "GR distortion off: ") + "; ".join(info["reasons"])
+    return model, info
+
+
+def _rev8_hysteresis(project: Path, model: Any, row: dict[str, Any], refit: bool,
+                     log: Callable[[str], None]) -> tuple[Any, dict[str, Any]]:
+    import dataclasses
+    from . import hysteresis_probe as hp
+    from .model import UniversalCompressor
+    adir = project / row["analysis"]
+    res = _read_json(adir / "hysteresis.json")
+    probe, man_path = _rev8_probe_files(project, row)
+    manifest = _read_json(man_path)
+    audio, sr = read_wav(probe)
+    x = audio[:, :1].astype(np.float64)
+
+    def run() -> dict[str, Any]:
+        def simulate(h: float) -> np.ndarray:
+            m = dataclasses.replace(model, hysteresis_db=float(h), hysteresis_fitted=True)
+            _, gr = UniversalCompressor(m, sr, 1).process(x, record_gr=True)
+            return hp.settled_from_gr(np.asarray(gr, dtype=np.float64), manifest, sr)
+
+        return hp.fit_hysteresis(simulate, res, h_grid=np.arange(0.0, 6.0 + 1e-9, HYST_GRID_STEP_DB),
+                                 refine_iters=HYST_REFINE_ITERS)
+
+    parts = [_model_sig(model), _file_hash(adir / "hysteresis.json"), _file_hash(man_path), "hysteresis",
+             hp.VERSION, HYST_GRID_STEP_DB, HYST_REFINE_ITERS]
+    fit, cached = _rev8_cached(project, "hyst", parts, refit, run, log, f"hysteresis fit {row['id']}")
+    sig = bool(fit.get("significant"))
+    h = float(fit.get("h_db") or 0.0)
+    if sig:
+        model = dataclasses.replace(model, hysteresis_db=h, hysteresis_fitted=True)
+    st = res.get("staircases") or {}
+    info = {"measured": True, "take": row["id"], "cached": cached, "verdict": res.get("verdict"),
+            "verdict_reasons": res.get("reasons") or [],
+            "width_short_db": res.get("width_short_db"), "width_long_db": res.get("width_long_db"),
+            "width_ratio": res.get("width_ratio"),
+            "dwell_s": {k: v.get("dwell_s") for k, v in st.items()},
+            "apparent_db": float(model.apparent_hysteresis_db),
+            "h_db": h, "significant": sig, "applied": bool(sig),
+            "error_db": fit.get("error_db"), "error_at_zero_db": fit.get("error_at_zero_db"),
+            "improvement": fit.get("improvement"), "criteria": fit.get("criteria"),
+            "error_curve": fit.get("error_curve")}
+    info["note"] = (f"fitted h = {h:.2f} dB applied" if sig else
+                    "not significant: hysteresis_db stays 0 (any up / down difference is explained by the release)")
+    return model, info
+
+
+def _rev8_stereo(project: Path, model: Any, row: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    import dataclasses
+    from . import stereo_link_probe as sp
+    adir = project / row["analysis"]
+    res = _read_json(adir / "stereo_link.json")
+    link, amb, valid = res.get("link"), res.get("ambiguous"), res.get("valid", True)
+    cls = (res.get("classification") or {}).get("all")
+    if (link is None or cls is None) and valid and res.get("cells"):
+        # an analysis without the stored classification: classify the stored cells again
+        cells = res["cells"]
+        preds = {k: np.array([c["pred"][k] for c in cells], dtype=np.float64) for k in sp.CANDIDATES}
+        cls = sp.classify(cells, preds)
+        link, amb = cls["best"], cls["ambiguous"]
+    cls = cls or {}
+    default = model.stereo_link
+    applied = None
+    if valid and link in STEREO_LINKS and not amb:
+        model = dataclasses.replace(model, stereo_link=link)
+        applied = link
+    info = {"measured": True, "take": row["id"], "valid": bool(valid), "detected": link,
+            "ambiguous": bool(amb) if amb is not None else None, "applied": applied, "default": default,
+            "margin_db": res.get("margin_db", cls.get("margin_db")),
+            "confidence": res.get("confidence", cls.get("confidence")),
+            "errors": res.get("errors") or cls.get("errors") or {},
+            "offsets": res.get("offsets") or cls.get("offsets") or {},
+            "classification": {k: {f: v.get(f) for f in ("best", "second", "margin_db", "confidence", "ambiguous")}
+                               for k, v in (res.get("classification") or {}).items()},
+            "correlation_effect_db": res.get("correlation_effect_db"),
+            "reasons": res.get("reasons") or [], "warnings": res.get("warnings") or [],
+            "thresholds": res.get("thresholds")}
+    if applied:
+        info["note"] = f"stereo link set to {applied}"
+    elif not valid:
+        info["note"] = f"invalid take; the model keeps its default link ({default})"
+    else:
+        info["note"] = (f"ambiguous (margin {info['margin_db']}); the model keeps its default link ({default})"
+                        if amb else f"no link detected; the model keeps its default link ({default})")
+    return model, info
+
+
+def refine_model(project: Path, ref_model: Any, model: Any, rows: list[dict[str, Any]], refit: bool,
+                 log: Callable[[str], None], progress: Callable[[str, float, str], None],
+                 band: tuple[float, float], refine_dir: Path) -> tuple[Any, dict[str, Any]]:
+    """Fit the Revision 8 measurements into ``model`` (see the note above). ``ref_model`` is the reference
+    take's model (GR distortion is fitted against it); ``rows`` the take rows of this model's mode.
+    Returns ``(model, {"detector", "hysteresis", "gr_distortion", "stereo_link"})`` where each value has
+    ``measured`` (a usable take exists), ``note`` and, after a failed stage, ``error``. Never raises."""
+    lo, hi = band
+    w = hi - lo
+    out: dict[str, Any] = {}
+    stages = [
+        ("detector", "detector response", "detector", lo, lo + 0.35 * w),
+        ("gr_distortion", "GR distortion", "distortion", lo + 0.35 * w, lo + 0.40 * w),
+        ("hysteresis", "hysteresis", "hysteresis", lo + 0.40 * w, lo + 0.95 * w),
+        ("stereo_link", "stereo link", "stereo_link", lo + 0.95 * w, hi),
+    ]
+    for key, label, probe, f0, f1 in stages:
+        pred = (lambda r: (r.get("settings") or {}).get("compressor") != "out") if probe == "distortion" else None
+        row, why = _rev8_take(project, rows, probe, "compressor-in distortion" if probe == "distortion" else label, pred)
+        if row is None:
+            out[key] = {"measured": False, "take": None, "note": why}
+            continue
+        progress("refine", f0, f"{label} ({row['id']})")
+        t0 = time.time()
+        try:
+            if key == "detector":
+                model, info = _rev8_detector(project, model, row, refit, log)
+            elif key == "gr_distortion":
+                model, info = _rev8_gr_distortion(project, ref_model, model, row, refit, log, refine_dir)
+            elif key == "hysteresis":
+                model, info = _rev8_hysteresis(project, model, row, refit, log)
+            else:
+                model, info = _rev8_stereo(project, model, row)
+            log(f"{label}: {info.get('note')} ({time.time() - t0:.0f} s)")
+        except Exception as exc:  # noqa: BLE001 - a failed stage never stops the export
+            msg = f"{type(exc).__name__}: {exc}"
+            log(f"{label} failed: {msg}; the model keeps its previous values")
+            info = {"measured": True, "take": row["id"], "error": msg,
+                    "note": f"the {label} fit failed ({msg}); the model keeps its previous values"}
+        out[key] = info
+        progress("refine", f1, f"{label} done")
+    return model, out
+
+
+# ---- report sections and the compact summary ----
+
+def _hn(v: Any, nd: int = 2) -> str:
+    try:
+        return "n/a" if v is None or not math.isfinite(float(v)) else f"{float(v):.{nd}f}"
+    except (TypeError, ValueError):
+        return "n/a"
+
+
+def _label_html(info: dict[str, Any], extra: str = "") -> str:
+    import html
+    if not info.get("measured"):
+        return (f"<p class='note'><span class='badge'>not measured</span>"
+                f"{html.escape(str(info.get('note') or 'no take'))}</p>")
+    s = f"<p class='note'><span class='badge'>measured</span>take {html.escape(str(info.get('take')))}"
+    if info.get("cached"):
+        s += " (fit cached)"
+    return s + (" - " + extra if extra else "") + "</p>"
+
+
+def _error_html(info: dict[str, Any]) -> str:
+    import html
+    return (f"<p class='note'><span class='badge'>failed</span>{html.escape(str(info['error']))}; "
+            "the model keeps its previous values.</p>") if info.get("error") else ""
+
+
+def _jlist(v: Any, sig: int = 4) -> str:
+    return json.dumps([float(f"{float(x):.{sig}g}") for x in (v or [])])
+
+
+def rev8_sections(rev8: dict[str, Any], model: Any) -> str:
+    """The four report sections: Detector response, Hysteresis, GR distortion, Stereo link."""
+    import html
+    esc = html.escape
+    h: list[str] = []
+
+    d = rev8["detector"]
+    h.append("<h2>Detector response</h2>")
+    h.append(_label_html(d))
+    h.append(_error_html(d))
+    if d.get("measured") and not d.get("error"):
+        fit = d.get("fit") or {}
+        best, cur = fit.get("best") or {}, fit.get("current") or {}
+        fo = d.get("first_order") or {}
+        cd = d.get("current_detector") or {}
+        fitted = bool(d.get("applied"))
+        h.append("<table class='kv'><tr><th>rate Hz</th><th>measured |H|</th><th>measured phase deg</th>"
+                 "<th>model |H|</th><th>model phase deg</th>"
+                 + ("<th>fitted |H|</th><th>fitted phase deg</th>" if fitted else "") + "</tr>"
+                 + "".join(f"<tr><td>{_hn(r['rate_hz'], 2)}</td><td>{_hn(r.get('meas_mag'), 3)}</td>"
+                           f"<td>{_hn(r.get('meas_phase_deg'), 1)}</td><td>{_hn(r.get('model_mag'), 3)}</td>"
+                           f"<td>{_hn(r.get('model_phase_deg'), 1)}</td>"
+                           + (f"<td>{_hn(r.get('fit_mag'), 3)}</td><td>{_hn(r.get('fit_phase_deg'), 1)}</td>"
+                              if fitted else "") + "</tr>" for r in d.get("table", []))
+                 + "</table>")
+        h.append("<p class='note'>|H| and phase are the gain-reduction modulation divided by the level "
+                 "modulation (dB / dB) of a 1 kHz carrier modulated by +-1.5 dB at the rates shown; the model "
+                 "column is the model (before any detector change) rendered on the same probe.</p>")
+        h.append(f"<p>First-order description of the measurement: H0 {_hn(fo.get('h0'), 3)}, "
+                 f"tau {_hn(fo.get('tau_ms'), 1)} ms, corner {_hn(fo.get('corner_hz'), 1)} Hz.</p>")
+        h.append(f"<p>Fit: current model {esc(json.dumps(cd))} transfer error {_hn(cur.get('error'), 4)} "
+                 f"(dB/dB rms); best candidate {esc(json.dumps(best.get('params')))} error "
+                 f"{_hn(best.get('error'), 4)}; improvement "
+                 f"{_hn(100.0 * float(fit.get('improvement') or 0.0), 0)} % (needs "
+                 f"{_hn(100.0 * float((fit.get('criteria') or {}).get('improve_margin', 0.2)), 0)} %). "
+                 f"{'The detector of the model was changed.' if fitted else 'The model keeps its detector.'}</p>")
+        if fitted and d.get("note"):
+            h.append(f"<p class='note'>{esc(d['note'])}.</p>")
+
+    y = rev8["hysteresis"]
+    h.append("<h2>Hysteresis</h2>")
+    h.append(_label_html(y))
+    h.append(_error_html(y))
+    h.append(f"<p>Apparent loop of the main-probe staircase (analyser, report only, never applied): "
+             f"{_hn(float(model.apparent_hysteresis_db or 0.0), 2)} dB.</p>")
+    if y.get("measured") and not y.get("error"):
+        dw = y.get("dwell_s") or {}
+        h.append("<table class='kv'><tr><th>quantity</th><th>value</th></tr>"
+                 f"<tr><td>probe verdict</td><td>{esc(str(y.get('verdict')))}</td></tr>"
+                 f"<tr><td>loop width, short dwell ({_hn(dw.get('short'), 2)} s)</td>"
+                 f"<td>{_hn(y.get('width_short_db'), 2)} dB</td></tr>"
+                 f"<tr><td>loop width, long dwell ({_hn(dw.get('long'), 2)} s)</td>"
+                 f"<td>{_hn(y.get('width_long_db'), 2)} dB</td></tr>"
+                 f"<tr><td>fitted h</td><td><b>{_hn(y.get('h_db'), 2)} dB</b></td></tr>"
+                 f"<tr><td>significant</td><td>{'yes' if y.get('significant') else 'no'}</td></tr>"
+                 f"<tr><td>model error at fitted h</td><td>{_hn(y.get('error_db'), 3)} dB rms</td></tr>"
+                 f"<tr><td>model error at h = 0</td><td>{_hn(y.get('error_at_zero_db'), 3)} dB rms</td></tr>"
+                 f"<tr><td>improvement</td><td>{_hn(100.0 * float(y.get('improvement') or 0.0), 0)} %</td></tr>"
+                 f"<tr><td>applied to the model</td><td>{'yes (hysteresis_db)' if y.get('applied') else 'no (hysteresis_db = 0)'}</td></tr>"
+                 "</table>")
+        h.append("<p class='note'>h is fitted by rendering the full model, with its default release "
+                 "behaviour, on the hysteresis probe: a loop that shrinks with the dwell time is a slow "
+                 "release, not hysteresis. h is significant at 0.3 dB or more when it lowers the error by "
+                 "25 % and 0.05 dB.</p>")
+        for r in y.get("verdict_reasons") or []:
+            h.append(f"<p class='note'>{esc(str(r))}</p>")
+
+    g = rev8["gr_distortion"]
+    h.append("<h2>GR distortion</h2>")
+    h.append(_label_html(g, ("compressor-out take used as the bypass reference" if g.get("bypass_used")
+                             else "single-take analysis (no compressor-out take)") if g.get("measured") else ""))
+    h.append(_error_html(g))
+    if g.get("measured") and not g.get("error"):
+        h.append("<table class='kv'><tr><th>quantity</th><th>value</th></tr>"
+                 f"<tr><td>enabled (default of the GR Distortion switch)</td><td><b>{'on' if g.get('enabled') else 'off'}</b></td></tr>"
+                 f"<tr><td>k2 [a, b] applied</td><td>{_jlist(g.get('k2') or [0, 0])}</td></tr>"
+                 f"<tr><td>k3 [a, b] applied</td><td>{_jlist(g.get('k3') or [0, 0])}</td></tr>"
+                 f"<tr><td>k2 fitted (before the enable decision)</td><td>{_jlist(g.get('fit_k2'))}</td></tr>"
+                 f"<tr><td>k3 fitted</td><td>{_jlist(g.get('fit_k3'))}</td></tr>"
+                 f"<tr><td>explained fraction of the in-phase harmonics</td><td>{_hn(g.get('explained'), 3)}</td></tr>"
+                 f"<tr><td>quadrature residual (relative to the in-phase part)</td><td>{_hn(g.get('quad_ratio'), 3)}"
+                 f" ({_hn(g.get('quad_rms_dbc'), 1)} dBc rms)</td></tr>"
+                 f"<tr><td>steps (active / above the noise floor)</td><td>{g.get('n_steps')} "
+                 f"({g.get('n_active_steps')} / {g.get('n_above_floor')})</td></tr>"
+                 f"<tr><td>method</td><td>{esc(str(g.get('method')))}; reference model subtracted: "
+                 f"{'yes' if g.get('reference_subtracted') else 'no'}</td></tr></table>")
+        for r in g.get("reasons") or []:
+            h.append(f"<p class='note'>{esc(str(r))}</p>")
+        pc = g.get("per_carrier") or {}
+        chk = g.get("carrier_check") or {}
+        if pc:
+            h.append("<table class='kv'><tr><th>carrier Hz</th><th>k2 [a, b]</th><th>k3 [a, b]</th><th>steps</th></tr>"
+                     + "".join(f"<tr><td>{esc(str(f))}</td><td>{_jlist(c['k2'], 3)}</td>"
+                               f"<td>{_jlist(c['k3'], 3)}</td><td>{c['n_steps']}</td></tr>"
+                               for f, c in pc.items()) + "</table>")
+        if chk:
+            h.append(f"<p class='note'>Per-carrier check: {'the carriers agree' if chk.get('consistent') else 'the carriers disagree'} "
+                     f"(largest relative spread {_hn(chk.get('max_relative_spread'), 2)}, tolerance "
+                     f"{_hn(chk.get('tolerance'), 2)})"
+                     + ("; only the carriers >= 500 Hz were used" if g.get("carrier_fallback") else "") + ".</p>")
+        if g.get("reference_error"):
+            h.append(f"<p class='note'><span class='badge'>reference</span>{esc(str(g['reference_error']))}: "
+                     "the model's own harmonics were not subtracted.</p>")
+        for w_ in g.get("warnings") or []:
+            h.append(f"<p class='note'>{esc(str(w_))}</p>")
+
+    s = rev8["stereo_link"]
+    h.append("<h2>Stereo link</h2>")
+    h.append(_label_html(s))
+    h.append(_error_html(s))
+    if s.get("measured") and not s.get("error"):
+        if s.get("valid"):
+            errs = s.get("errors") or {}
+            h.append("<table class='kv'><tr><th>quantity</th><th>value</th></tr>"
+                     f"<tr><td>detected link</td><td><b>{esc(str(s.get('detected')))}</b></td></tr>"
+                     f"<tr><td>margin to the second best</td><td>{_hn(s.get('margin_db'), 2)} dB "
+                     f"(ambiguous below {_hn((s.get('thresholds') or {}).get('margin_min_db', 0.5), 2)} dB)</td></tr>"
+                     f"<tr><td>confidence</td><td>{_hn(s.get('confidence'), 2)}</td></tr>"
+                     f"<tr><td>ambiguous</td><td>{'yes' if s.get('ambiguous') else 'no'}</td></tr>"
+                     f"<tr><td>set in the model</td><td>{esc(str(s.get('applied') or 'no: default ' + str(s.get('default'))))}</td></tr>"
+                     f"<tr><td>correlated vs uncorrelated GR change</td><td>{_hn(s.get('correlation_effect_db'), 2)} dB</td></tr>"
+                     "</table>")
+            h.append("<table class='kv'><tr><th>candidate link</th><th>shape error dB rms</th><th>offset dB</th></tr>"
+                     + "".join(f"<tr><td>{esc(k)}</td><td>{_hn(v, 3)}</td><td>{_hn((s.get('offsets') or {}).get(k), 2)}</td></tr>"
+                               for k, v in errs.items()) + "</table>")
+        for r in (s.get("reasons") or []) + (s.get("warnings") or []):
+            h.append(f"<p class='note'>{esc(str(r))}</p>")
+        h.append(f"<p class='note'>{esc(str(s.get('note') or ''))}.</p>")
+    return "\n".join(x for x in h if x)
+
+
+def rev8_summary(rev8: dict[str, Any]) -> dict[str, Any]:
+    """The compact form for summary.json: measured / not measured plus the headline numbers."""
+    d, y, g, s = rev8["detector"], rev8["hysteresis"], rev8["gr_distortion"], rev8["stereo_link"]
+
+    def base(i: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {"measured": bool(i.get("measured")), "take": i.get("take"), "note": i.get("note")}
+        if i.get("error"):
+            out["error"] = i["error"]
+        return out
+    det = base(d)
+    if d.get("measured") and not d.get("error"):
+        fit = d.get("fit") or {}
+        det.update(improved=bool(fit.get("improved")), applied=d.get("applied"),
+                   best=(fit.get("best") or {}).get("params"), error_best=(fit.get("best") or {}).get("error"),
+                   error_current=(fit.get("current") or {}).get("error"), improvement=fit.get("improvement"),
+                   first_order=d.get("first_order"))
+    hys = base(y)
+    if y.get("measured") and not y.get("error"):
+        hys.update(verdict=y.get("verdict"), apparent_db=y.get("apparent_db"), h_db=y.get("h_db"),
+                   significant=y.get("significant"), applied=y.get("applied"), error_db=y.get("error_db"),
+                   error_at_zero_db=y.get("error_at_zero_db"), width_short_db=y.get("width_short_db"),
+                   width_long_db=y.get("width_long_db"))
+    grd = base(g)
+    if g.get("measured") and not g.get("error"):
+        grd.update(enabled=g.get("enabled"), k2=g.get("k2"), k3=g.get("k3"), fit_k2=g.get("fit_k2"),
+                   fit_k3=g.get("fit_k3"), explained=g.get("explained"), quad_ratio=g.get("quad_ratio"),
+                   method=g.get("method"), bypass_used=g.get("bypass_used"),
+                   reference_subtracted=g.get("reference_subtracted"),
+                   carriers_consistent=(g.get("carrier_check") or {}).get("consistent"))
+    ste = base(s)
+    if s.get("measured") and not s.get("error"):
+        ste.update(valid=s.get("valid"), detected=s.get("detected"), applied=s.get("applied"),
+                   default=s.get("default"), ambiguous=s.get("ambiguous"), margin_db=s.get("margin_db"),
+                   confidence=s.get("confidence"), errors=s.get("errors"))
+    return {"detector": det, "hysteresis": hys, "gr_distortion": grd, "stereo_link": ste}
+
+
 def finalize(project: Path, name: str = "universal_compressor", profile: str = "clone",
              validate: bool = True, validate_seconds: float = 60.0,
              log: Callable[[str], None] = locked_print, fit: bool = True,
@@ -2343,6 +2986,14 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
     deliver.mkdir(parents=True, exist_ok=True)
     if (deliver / "fits").is_dir():         # the per-take fit reports are rewritten below (only this folder)
         shutil.rmtree(deliver / "fits", ignore_errors=True)
+    for old in deliver.glob("refine*"):     # Revision 8 fit outputs, rewritten below
+        if old.is_dir():
+            shutil.rmtree(old, ignore_errors=True)
+    emit, last_frac = progress, [0.0]
+
+    def progress(stage: str, fraction: float, text: str) -> None:       # never goes backwards
+        last_frac[0] = max(last_frac[0], max(0.0, min(1.0, fraction)))
+        emit(stage, last_frac[0], text)
     pj = project / "project.json"
     unit = ""
     offered: list[str] = []
@@ -2411,7 +3062,7 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
             fits = dict(fits, enabled=True, available=False, error=msg, records=_fail_records(dyn, msg))
     elif not fit:
         log("memory fitting skipped (--no-fit)")
-    progress("fit", 0.9, "fits done" if fits["records"] else "no memory fits")
+    progress("fit", REFINE_BAND[0], "fits done" if fits["records"] else "no memory fits")
 
     deliverables: dict[str, Any] = {}
     export: dict[str, Any] = {"ok": False, "reason": "no analysed reference take"}
@@ -2425,10 +3076,11 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
                 shutil.rmtree(pth) if pth.is_dir() else pth.unlink()
     memory: dict[str, Any] = {}
     behaviours_first: dict[str, Any] = {}
+    nm = {"measured": False, "take": None, "note": "not measured: no analysed reference take"}
+    rev8_first: dict[str, Any] = {k: dict(nm) for k in ("detector", "hysteresis", "gr_distortion", "stereo_link")}
     for i, (d, tj) in enumerate(refs):
         mode = _take_mode(d, tj)
         suffix = "" if i == 0 else "_" + _slug(mode or f"ref{i + 1}")
-        progress("export", 0.9 + 0.1 * i / max(len(refs), 1), f"model{suffix}, report, DSP export")
         res = load_analysis(d / "analysis" / "analysis.json")
         model = model_from_analysis(res)
         mode_rows = ([r for r in rows if (r.get("mode") or None) == (mode or None)]
@@ -2440,7 +3092,14 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
             {x["behaviour"]: f"dynamics take {x['take']} not fitted: {x['reason']}"
              for x in fits.get("skipped", []) if len(refs) == 1 or
              (next((r.get("mode") for r in rows if str(r["id"]) == x["take"]), None) or None) == (mode or None)})
+        ref_model = model
         model = dataclasses.replace(model, release_behaviours=blocks, release_default=default)
+        n_ref = max(len(refs), 1)
+        band = (REFINE_BAND[0] + (REFINE_BAND[1] - REFINE_BAND[0]) * i / n_ref,
+                REFINE_BAND[0] + (REFINE_BAND[1] - REFINE_BAND[0]) * (i + 1) / n_ref)
+        model, rev8 = refine_model(project, ref_model, model, mode_rows, refit, log, progress, band,
+                                   deliver / f"refine{suffix}")
+        progress("export", 0.9 + 0.1 * i / max(len(refs), 1), f"model{suffix}, report, DSP export")
         mpath = deliver / f"model{suffix}.json"
         save_params(model, mpath)
         rpath = write_report(res, deliver / f"report{suffix}.html", title=unit or None)
@@ -2448,6 +3107,12 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
         mem_html, mem = release_memory_section(project, mode_rows, offered, modelled)
         insert_section(rpath, mem_html)
         insert_section(rpath, behaviours_section(table, mode_fits, fits, default))
+        try:        # like the refine stages, a report problem never blocks the export
+            insert_section(rpath, rev8_sections(rev8, model))
+            rev8_sum = rev8_summary(rev8)
+        except Exception as e:      # noqa: BLE001
+            log(f"Revision 8 report sections failed: {e}")
+            rev8_sum = {"error": str(e)}
         beh_summary = {"default": default, "behaviours": table,
                        "fits": [{k: v for k, v in f.items() if k not in ("memory_block", "plain_block")}
                                 for f in mode_fits],
@@ -2456,10 +3121,10 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
                        "fit_enabled": fits.get("enabled"), "fit_available": fits.get("available"),
                        "fit_error": fits.get("error"), "skipped": fits.get("skipped", [])}
         if i == 0:
-            memory, behaviours_first = mem, beh_summary
+            memory, behaviours_first, rev8_first = mem, beh_summary, rev8_sum
         entry: dict[str, Any] = {"model": _rel(mpath, project), "report": _rel(rpath, project),
                                  "reference_take": tj.get("id"), "mode": mode,
-                                 "release_behaviours": beh_summary}
+                                 "release_behaviours": beh_summary, **rev8_sum}
         hise_dir = deliver / f"hise{suffix}"
         if hise_dir.exists():           # never leave the files of an earlier export behind
             shutil.rmtree(hise_dir)
@@ -2487,6 +3152,7 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
         "knob_laws": "not yet implemented",
         "memory": memory,
         "release_behaviours": behaviours_first,
+        **rev8_first,
         "takes": rows,
         "all_ok": bool(rows) and all(r["ok"] for r in rows) and bool(refs),
         "finalize_seconds": round(time.time() - t_start, 1),
@@ -2550,6 +3216,11 @@ def register(sub: Any) -> None:
                     help="a questionnaire JSON, or a project.json that has a \"questionnaire\" key")
     pn.add_argument("--library", default=None, help="probe library folder (for probe durations)")
     pn.add_argument("--sr", type=int, default=48000, help="sample rate when no --library is given")
+    pn.add_argument("--stereo-io", default=None, metavar="0|1",
+                    help="the source can play and record two channels (plugin with a stereo main bus, or "
+                         "hardware with a second output / input pair); default: the \"stereo_io\" key of "
+                         "the project.json / questionnaire file, else 0. With questionnaire channels 2 "
+                         "and this set, the plan has the stereo link take")
     pn.add_argument("--out", required=True, help="plan.json to write")
     common(pn)
     pn.set_defaults(func=cmd_plan)
@@ -2565,7 +3236,10 @@ def register(sub: Any) -> None:
     ms.add_argument("--pilot-db", type=float, default=None,
                     help="dynamics pilot level in dBFS (default: chosen from the model)")
     ms.add_argument("--sr", type=int, default=48000)
-    ms.add_argument("--kinds", default="dynamics,attack,distortion")
+    ms.add_argument("--kinds", default=None,
+                    help="comma list of " + ", ".join(SESSION_KINDS) + " (default: "
+                         + ",".join(DEFAULT_SESSION_KINDS) + ", plus stereo_link when the project's "
+                         "plan.json has a stereo take)")
     ms.add_argument("--carrier-hz", type=float, default=4000.0)
     ms.add_argument("--bit-depth", type=int, default=32, choices=(16, 24, 32))
     common(ms)

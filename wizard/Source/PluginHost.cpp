@@ -184,6 +184,8 @@ namespace
         int getDefaultNumOutputs() const override { return defOut; }
         int getLatencySamples() const override { return inst->getLatencySamples(); }
 
+        void setPreferStereo (bool b) override { preferStereo = b; }
+
         bool prepare (double sampleRate, int maxBlockSize, juce::String& err) override
         {
             release();
@@ -191,6 +193,13 @@ namespace
             p.setNonRealtime (true);
             bool ok = false;
             int fed = 1;
+            if (preferStereo)
+                for (bool disableOthers : { true, false })
+                    if (! ok && negotiateLayout (p, juce::AudioChannelSet::stereo(), disableOthers))
+                    {
+                        ok = true;
+                        fed = 2;
+                    }
             for (bool disableOthers : { true, false })
                 if (! ok && negotiateLayout (p, juce::AudioChannelSet::mono(), disableOthers))
                 {
@@ -326,7 +335,7 @@ namespace
         std::unique_ptr<juce::AudioPluginInstance> inst;
         PluginEntry entry;
         int defIn = 0, defOut = 0, preparedIn = 0, preparedOut = 0, needChannels = 1;
-        bool prepared = false, nonRealtimeSet = false;
+        bool prepared = false, nonRealtimeSet = false, preferStereo = false;
         juce::MidiBuffer midi;
         juce::AudioBuffer<float> scratch;
     };

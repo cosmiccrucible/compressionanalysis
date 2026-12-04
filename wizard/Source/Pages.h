@@ -27,6 +27,8 @@ struct AppContext
 
     int outChannel = 0;   // absolute device channel index
     int inChannel = 0;
+    int outChannel2 = -1; // second pair (stereo link take), -1 = none
+    int inChannel2 = -1;
     bool engineOk = false;
     juce::String engineError;
     juce::String libraryStatus;   // non-empty while probe files are being prepared / failed
@@ -81,6 +83,8 @@ struct AppContext
     // Plan (re)generation from the questionnaire; calls done(ok, message) when finished.
     void runPlan (std::function<void (bool ok, const juce::String& message)> done);
     juce::String questionnaireSig() const;
+    bool stereoIo() const;               // the stereo link take can be recorded (plan request flag)
+    void applyChannelDefault();          // plugin: Channels follows the bus layout unless the user set it
     bool planUpToDate() const;
     juce::File loopDir() const { return project.loopDir(); }
 
@@ -246,8 +250,10 @@ private:
     void applyChannels();
 
     juce::AudioDeviceSelectorComponent selector;
-    juce::Label lOut { {}, "Output channel" }, lIn { {}, "Input channel" };
-    juce::ComboBox cOut, cIn;
+    static constexpr int kNoSecond = 1000;   // combo id of "none" for the second pair
+    juce::Label lOut { {}, "Output channel" }, lIn { {}, "Input channel" },
+                lOut2 { {}, "2nd output (R)" }, lIn2 { {}, "2nd input (R)" };
+    juce::ComboBox cOut, cIn, cOut2, cIn2;
     juce::Label info;
     bool updating = false;
 };
@@ -289,7 +295,7 @@ private:
                        tAttackSweep { "Attack sweep" }, tDistortion { "Distortion (THD during GR)" },
                        tCross { "Cross-check (Auto on / off)" }, tDynFixed { "Dynamics probe on fixed positions" };
     juce::TextButton bPlan { "Update plan" };
-    bool loading = false, planRunning = false;
+    bool loading = false, planRunning = false, chanTouched = false;
 };
 
 // 5. Parameter roles (plugin only)

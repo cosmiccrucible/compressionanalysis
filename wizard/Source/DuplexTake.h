@@ -17,15 +17,20 @@ class DuplexTake : public juce::AudioIODeviceCallback
 public:
     enum class State { Idle, Running, Finished, Aborted };
 
-    // Load channel 0 of a WAV into the playback buffer. Returns false + error.
+    // 1 (default) or 2 (the stereo link take: channels 0 and 1 of the WAV are played on two outputs
+    // and recorded from two inputs). Set before loadWav().
+    void setChannels (int n) noexcept { channels = n >= 2 ? 2 : 1; }
+
+    // Load the first setChannels() channels of a WAV into the playback buffer. Returns false + error.
     bool loadWav (const juce::File& wav, juce::String& error);
 
     // Take ownership of an in-memory playback signal (used by the self-test).
-    void setPlayback (std::vector<float> samples, double sampleRate);
+    void setPlayback (std::vector<float> samples, double sampleRate, std::vector<float> samples2 = {});
 
     // Allocate the record buffer (playback length + tail). Channel indices are
     // positions in the device's ACTIVE channel arrays.
-    void prepare (int outputChannelIndex, int inputChannelIndex, double tailSeconds = 2.0);
+    void prepare (int outputChannelIndex, int inputChannelIndex, double tailSeconds = 2.0,
+                  int outputChannelIndex2 = -1, int inputChannelIndex2 = -1);
 
     void start();   // callback begins copying on the next block
     void abort();   // stop; the recording is not usable
@@ -43,7 +48,7 @@ public:
     void setXRuns (int n) noexcept           { xruns.store (n); }
     int getXRuns() const noexcept            { return xruns.load(); }
 
-    // 32-bit float mono WAV of the whole record buffer.
+    // 32-bit float WAV (mono, or 2 channels) of the whole record buffer.
     bool writeRecording (const juce::File& wav, juce::String& error) const;
     const std::vector<float>& getRecording() const noexcept { return recording; }
 
@@ -60,7 +65,8 @@ public:
     double deviceSampleRate() const noexcept { return deviceRate.load(); }
 
 private:
-    std::vector<float> playback, recording;
+    std::vector<float> playback, recording, playback2, recording2;   // *2: right channel (channels == 2)
+    int channels = 1, outIdx2 = -1, inIdx2 = -1;
     double playbackRate = 0.0;
     int outIdx = 0, inIdx = 0;
     std::atomic<State> state { State::Idle };

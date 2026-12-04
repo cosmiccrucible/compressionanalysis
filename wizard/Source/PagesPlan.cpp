@@ -89,8 +89,8 @@ QuestionnairePage::QuestionnairePage (AppContext& c) : WizardPage (c)
     planText.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain)));
     addAndMakeVisible (cChan);
     addAndMakeVisible (cSize);
-    cChan.addItem ("mono", 1);
-    cChan.addItem ("stereo", 2);
+    cChan.addItem ("1 (mono)", 1);
+    cChan.addItem ("2 (stereo)", 2);
     cSize.addItem ("quick", 1);
     cSize.addItem ("full", 2);
     for (auto* t : { &tAuto, &tOpto, &tAttackSweep, &tDistortion, &tCross, &tDynFixed })
@@ -98,7 +98,7 @@ QuestionnairePage::QuestionnairePage (AppContext& c) : WizardPage (c)
         addAndMakeVisible (t);
         t->onClick = [this] { if (! loading) { commit(); markOutOfDate(); } };
     }
-    cChan.onChange = [this] { if (! loading) { commit(); markOutOfDate(); } };
+    cChan.onChange = [this] { if (! loading) { chanTouched = true; commit(); markOutOfDate(); } };
     cSize.onChange = [this] { if (! loading) { commit(); markOutOfDate(); } };
     addAndMakeVisible (bPlan);
     bPlan.onClick = [this] { commit(); runPlan(); };
@@ -126,10 +126,11 @@ void QuestionnairePage::load()
     if (! ctx.project.isOpen())
         return;
     const juce::ScopedValueSetter<bool> g (loading, true);
+    chanTouched = false;
     const auto q = ctx.project.questionnaire();
     eName.setText (q["unit"]["name"].toString(), false);
     eNotes.setText (q["unit"]["notes"].toString(), false);
-    cChan.setSelectedId (q["channels"].toString() == "stereo" ? 2 : 1, juce::dontSendNotification);
+    cChan.setSelectedId (q["channels"].toString() == "stereo" || (int) q["channels"] == 2 ? 2 : 1, juce::dontSendNotification);
     cSize.setSelectedId (q["plan_size"].toString() == "quick" ? 1 : 2, juce::dontSendNotification);
     auto axisLoad = [&] (const juce::var& axis, const char* posKey, juce::ComboBox& mode, juce::TextEditor& pos,
                          juce::TextEditor& mn, juce::TextEditor& mx)
@@ -178,7 +179,9 @@ void QuestionnairePage::commit()
     auto unit = sub (q, "unit");
     wizard::setProp (unit, "name", eName.getText());
     wizard::setProp (unit, "notes", eNotes.getText());
-    wizard::setProp (q, "channels", cChan.getSelectedId() == 2 ? "stereo" : "mono");
+    wizard::setProp (q, "channels", cChan.getSelectedId() == 2 ? 2 : 1);
+    if (chanTouched)
+        wizard::setProp (q, "channels_set", true);   // the user chose it: a plugin's bus layout no longer overrides it
     wizard::setProp (q, "plan_size", cSize.getSelectedId() == 1 ? "quick" : "full");
     auto axisCommit = [&] (juce::var axis, const char* posKey, juce::ComboBox& mode, juce::TextEditor& pos,
                            juce::TextEditor& mn, juce::TextEditor& mx) -> juce::Array<juce::var>

@@ -834,6 +834,7 @@ void ResultsPage::showProgress (const juce::String& line)
     const auto text = rest1.fromFirstOccurrenceOf (" ", false, false);
     const juce::String label = stage == "analyse" ? "Analysing the takes"
                              : stage == "fit"     ? "Fitting the release memory"
+                             : stage == "refine"  ? "Fitting detector, hysteresis, GR distortion and stereo link"
                              : stage == "export"  ? "Writing the model, report and DSP module"
                                                   : stage;
     const auto detail = label + " (" + juce::String (juce::roundToInt (juce::jlimit (0.0, 1.0, frac) * 100.0)) + " %): " + text;

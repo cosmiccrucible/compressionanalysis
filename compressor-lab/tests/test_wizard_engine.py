@@ -119,7 +119,7 @@ class PlanTests(unittest.TestCase):
         t = {x["id"]: x for x in plan["takes"]}
         self.assertEqual(set(t), {"screen", "screen_auto", "ref", "rel_0.3", "rel_0.6", "rel_1.2",
                                   "auto", "xcheck",
-                                  "dyn_auto", "dist_in", "dist_out",
+                                  "dyn_auto", "dist_in", "dist_out", "hyst", "det",
                                   "atk_0.1", "atk_0.3", "atk_1", "atk_3", "atk_10", "atk_30"})
         self.assertEqual([x["id"] for x in plan["takes"][:3]], ["screen", "screen_auto", "ref"])
         self.assertEqual(t["ref"]["probe"], "main")
@@ -132,7 +132,7 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn("release_s", t["auto"]["settings"])
         self.assertEqual((t["xcheck"]["settings"]["attack_ms"], t["xcheck"]["settings"]["release_s"]),
                          (3, 0.6))
-        for k in ("dyn_auto", "dist_in", "dist_out"):
+        for k in ("dyn_auto", "dist_in", "dist_out", "hyst", "det"):
             self.assertEqual(t[k]["phase"], 2)
         self.assertEqual(t["dyn_auto"]["probe"], "dynamics")
         for k in ("atk_0.1", "atk_30"):
@@ -158,7 +158,7 @@ class PlanTests(unittest.TestCase):
                                         "cross_check": False, "dynamics_on_fixed": False})
         plan = make_plan(q)
         self.assertEqual(set(ids(plan)), {"screen", "screen_auto", "ref", "rel_0.3", "rel_0.6",
-                                          "rel_1.2", "auto", "dyn_auto"})
+                                          "rel_1.2", "auto", "dyn_auto", "hyst", "det"})
         q = ssl_questionnaire(optional={"dynamics_on_fixed": True})
         t = {x["id"]: x for x in make_plan(q)["takes"]}
         self.assertEqual(t["dyn_r1.2"]["settings"]["release_s"], 1.2)
@@ -167,7 +167,7 @@ class PlanTests(unittest.TestCase):
     def test_la2a_like(self):
         plan = make_plan(la2a_questionnaire())
         self.check_schema(plan)
-        self.assertEqual(ids(plan), ["screen", "ref", "dyn_opto", "dist_in", "dist_out"])
+        self.assertEqual(ids(plan), ["screen", "ref", "dyn_opto", "dist_in", "dist_out", "hyst", "det"])
         ref = plan["takes"][1]
         self.assertEqual(ref["probe"], "main_long")
         self.assertEqual(ref["settings"]["release_behaviour"], "opto")
@@ -295,7 +295,7 @@ class PlanTests(unittest.TestCase):
         n = we.normalize_questionnaire(q)
         self.assertTrue(n["release"]["opto"] and n["release"]["no_control"])
         plan = make_plan(q)
-        self.assertEqual(ids(plan), ["screen", "ref", "dyn_opto", "dist_in", "dist_out"])
+        self.assertEqual(ids(plan), ["screen", "ref", "dyn_opto", "dist_in", "dist_out", "hyst", "det"])
         self.assertIn("no release control", plan["takes"][1]["instructions"])
 
     def test_zero_or_none_reference_means_absent(self):
@@ -304,7 +304,7 @@ class PlanTests(unittest.TestCase):
             q = la2a_questionnaire(release={"fixed_positions_s": [], "continuous": None,
                                             "auto": False, "opto": False},
                                    reference={"release": blank, "attack_ms": blank, "ratio": blank})
-            self.assertEqual(ids(make_plan(q)), ["screen", "ref", "dyn_opto", "dist_in", "dist_out"],
+            self.assertEqual(ids(make_plan(q)), ["screen", "ref", "dyn_opto", "dist_in", "dist_out", "hyst", "det"],
                              blank)
 
     def test_invalid(self):
@@ -377,7 +377,7 @@ class LibraryTests(unittest.TestCase):
             self.assertFalse(res["skipped"])
             lib = json.loads((out / "library.json").read_text())
             self.assertEqual(lib["library_version"], we.LIBRARY_VERSION)
-            self.assertEqual(we.LIBRARY_VERSION, 2)
+            self.assertEqual(we.LIBRARY_VERSION, 3)
             self.assertEqual(lib["sample_rate"], 16000)
             self.assertEqual(set(lib["probes"]),
                              {"calibration", "loop", "screen", "main", "main_long",

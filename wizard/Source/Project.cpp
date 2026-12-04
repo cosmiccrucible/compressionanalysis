@@ -138,7 +138,7 @@ juce::var Project::defaultQuestionnaire()
     setProp (unit, "name", "");
     setProp (unit, "notes", "");
     setProp (q, "unit", unit);
-    setProp (q, "channels", "mono");
+    setProp (q, "channels", 1);   // 1 or 2; a plugin project fills it from the bus layout unless "channels_set"
     auto rel = makeObject();
     setProp (rel, "fixed_positions_s", juce::Array<juce::var>());
     setProp (rel, "continuous", juce::var());

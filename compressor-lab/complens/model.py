@@ -174,7 +174,21 @@ class CompressorParams:
     ratio_curve: list[list[float]] = field(default_factory=list)  # [[over_db, ratio], ...]
     ratio_ref: float = 0.0                 # ratio at which `curve` was measured
     knee_ref: float = 0.0                  # knee at which `curve` was measured
+    # Hysteresis (Revision 8): width h (dB) of a play (backlash) operator on the detector level
+    # in dB, per channel, after the stereo link and before the gain computer:
+    # lvl_eff = min(max(lvl_eff, lvl_db - h/2), lvl_db + h/2), initialised to the first sample's
+    # level. 0 = off, bit-identical to a model without the operator. Only a FITTED value may be
+    # here (fit_hysteresis result): ``hysteresis_fitted`` marks it. Migration on load
+    # (``from_dict`` / ``load_params``): a model JSON that has ``hysteresis_db`` but not
+    # ``hysteresis_fitted: true`` (every model written before Revision 8, where the field was the
+    # analyser's apparent staircase loop) has that value moved to ``apparent_hysteresis_db`` and
+    # ``hysteresis_db`` set to 0, so it renders exactly as before. ``to_dict`` / ``save_params``
+    # write ``hysteresis_fitted: true`` whenever ``hysteresis_db`` is non-zero.
     hysteresis_db: float = 0.0
+    hysteresis_fitted: bool = False
+    # The analyser's apparent loop width from the main-probe staircase (dB): includes slow release
+    # and memory, a conservative indicator. Reported only, never applied by the DSP.
+    apparent_hysteresis_db: float = 0.0
     makeup_db: float = 0.0
     auto_makeup: float = 0.0             # dB of output gain per dB of GR
     input_gain_db: float = 0.0
@@ -190,18 +204,37 @@ class CompressorParams:
     output_table_range: float = 1.0
     input_trim_db: float = 0.0
     latency_samples: int = 0
+    # Gain-reduction distortion (Revision 8). In the gain cell, with v = g * x (the gain-reduced
+    # signal before makeup, mix and the output stage) and G the current GR in dB (>= 0):
+    # c2 = k2[0]*G + k2[1]*G^2, c3 = k3[0]*G + k3[1]*G^2, d = c2*v^2 + c3*v^3; d passes a
+    # one-pole DC blocker at gr_dist_dc_hz and the cell output is v + d. For a sine of amplitude
+    # A at the cell: relative H2 = c2*A/2, relative H3 = c3*A^2/4. Disabled (gr_dist_enabled
+    # False, the runtime toggle) or all coefficients 0 = bit-identical to a model without it.
+    gr_dist_enabled: bool = False
+    gr_dist_k2: list[float] = field(default_factory=lambda: [0.0, 0.0])
+    gr_dist_k3: list[float] = field(default_factory=lambda: [0.0, 0.0])
+    gr_dist_dc_hz: float = 5.0
 
     def __post_init__(self) -> None:
         if self.release_behaviours or self.release_default:
             validate_release_behaviours(self)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        if float(d.get("hysteresis_db", 0.0)) != 0.0:
+            d["hysteresis_fitted"] = True      # a written non-zero hysteresis is a fitted one
+        return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "CompressorParams":
         known = {f.name for f in cls.__dataclass_fields__.values()}
         clean = {k: v for k, v in data.items() if k in known}
+        if "hysteresis_db" in clean and not clean.get("hysteresis_fitted", False):
+            # Migration: an unflagged hysteresis_db is the analyser's apparent loop.
+            old = float(clean["hysteresis_db"])
+            if old != 0.0:
+                clean.setdefault("apparent_hysteresis_db", old)
+            clean["hysteresis_db"] = 0.0
         return cls(**clean)
 
 
@@ -603,6 +636,26 @@ def map_release_state(old: CompressorParams, new: CompressorParams, g: float,
     return 0.0, 0.0, 0.0, 0.0, opto_distribute(w, g, use_max)
 
 
+def gr_dist_active(p: CompressorParams) -> bool:
+    """True when the model carries a non-zero GR-distortion coefficient."""
+    return any(float(v) != 0.0 for v in list(p.gr_dist_k2[:2]) + list(p.gr_dist_k3[:2]))
+
+
+def gr_dist_coeffs(p: CompressorParams) -> tuple[float, float, float, float]:
+    """(k2a, k2b, k3a, k3b) of the model (missing entries are 0)."""
+    k2 = [float(v) for v in p.gr_dist_k2[:2]] + [0.0, 0.0]
+    k3 = [float(v) for v in p.gr_dist_k3[:2]] + [0.0, 0.0]
+    return k2[0], k2[1], k3[0], k3[1]
+
+
+def gr_dist_dc_alpha(dc_hz: float, sample_rate: float) -> float:
+    """One-pole DC-blocker coefficient: the blocker tracks the DC with a one-pole low pass of
+    this step fraction and subtracts it (a high pass at ``dc_hz``); 0 = no blocking."""
+    if not (dc_hz > 0.0):
+        return 0.0
+    return -math.expm1(-2.0 * math.pi * float(dc_hz) / float(sample_rate))
+
+
 # ---------------------------------------------------------------------------
 # compressor
 # ---------------------------------------------------------------------------
@@ -616,6 +669,7 @@ class UniversalCompressor:
         self.p = behaviour_params(params, self.behaviour)
         self.sr = sample_rate
         self.channels = channels
+        self._gd_on = bool(params.gr_dist_enabled)
         self.filters: list[list[Biquad]] = []
         for _ in range(channels):
             self.filters.append([Biquad(BiquadSpec(**f), sample_rate) for f in params.sidechain_filters])
@@ -636,6 +690,9 @@ class UniversalCompressor:
         self.fb_state = np.zeros(self.channels, dtype=np.float64)
         self.prev_level_db = np.full(self.channels, -120.0, dtype=np.float64)
         self.direction = np.zeros(self.channels, dtype=np.int8)
+        self.hyst_level = np.zeros(self.channels, dtype=np.float64)   # play operator state (dB)
+        self.hyst_init = False
+        self.gd_lp = np.zeros(self.channels, dtype=np.float64)        # GR-distortion DC tracker
         for fl in self.filters:
             for f in fl:
                 f.reset()
@@ -673,9 +730,32 @@ class UniversalCompressor:
         self.input_gain = db_to_lin(p.input_gain_db)
         self.makeup = db_to_lin(p.makeup_db + p.output_gain_db)
         self.auto_makeup = float(p.auto_makeup)
+        self.hyst_db = max(0.0, float(p.hysteresis_db))
+        self.gd_coeffs = gr_dist_coeffs(p)
+        self.gd_alpha = gr_dist_dc_alpha(float(p.gr_dist_dc_hz), self.sr)
+
+    # ---- GR distortion toggle (runtime parameter "GR Distortion") ----------
+
+    @property
+    def gr_dist_on(self) -> bool:
+        """The runtime GR Distortion toggle (default: the model's ``gr_dist_enabled``)."""
+        return self._gd_on
+
+    def set_gr_dist(self, enabled: bool) -> None:
+        """Switch the GR distortion on or off at run time. A change clears the DC tracker, so
+        a toggle never leaves a stale DC offset behind (no click, no blow-up)."""
+        enabled = bool(enabled)
+        if enabled != self._gd_on:
+            self._gd_on = enabled
+            self.gd_lp[:] = 0.0
+
+    def _gd_enabled(self) -> bool:
+        """The distortion renders: toggle on and at least one coefficient non-zero."""
+        return self._gd_on and any(v != 0.0 for v in self.gd_coeffs)
 
     def set_params(self, p: CompressorParams) -> None:
         self.model = p
+        self.set_gr_dist(p.gr_dist_enabled)
         if p.release_behaviours:
             if self.behaviour not in p.release_behaviours:
                 self.behaviour = default_behaviour(p)
@@ -869,9 +949,19 @@ class UniversalCompressor:
         return_gr = gr_hist
         independent = p.stereo_link == "independent"
         mode_link = p.stereo_link
+        hyst = self.hyst_db
+        half_h = 0.5 * hyst
+        hy0 = float(self.hyst_level[0])
+        hy1 = float(self.hyst_level[1]) if ch > 1 else hy0
+        hy_init = self.hyst_init
+        gd = self._gd_enabled()
+        if gd:
+            k2a, k2b, k3a, k3b = self.gd_coeffs
+            gd_a = self.gd_alpha
+            lp0 = float(self.gd_lp[0])
+            lp1 = float(self.gd_lp[1]) if ch > 1 else lp0
 
-        def _lookup(level: float) -> float:
-            ldb = 20.0 * math.log10(level) if level > 1e-9 else -180.0
+        def _lookup_db(ldb: float) -> float:
             u = (ldb - lut_lo) * inv_step
             if u <= 0.0:
                 return lut[0]
@@ -880,6 +970,10 @@ class UniversalCompressor:
             k = int(u)
             fr = u - k
             return lut[k] * (1.0 - fr) + lut[k + 1] * fr
+
+        def _lookup(level: float) -> float:
+            ldb = 20.0 * math.log10(level) if level > 1e-9 else -180.0
+            return _lookup_db(ldb)
 
         for i in range(n):
             dry0 = x[i, 0] * input_gain
@@ -919,7 +1013,30 @@ class UniversalCompressor:
                     d1 = det1
             else:
                 d1 = d0
-            if independent:
+            if hyst > 0.0:
+                # Play operator on the detector level in dB, per channel, after the link.
+                if independent:
+                    l0 = 20.0 * math.log10(d0) if d0 > 1e-9 else -180.0
+                    l1 = (20.0 * math.log10(d1) if d1 > 1e-9 else -180.0) if ch > 1 else l0
+                else:
+                    if mode_link == "sum":
+                        level = (d0 + d1) if ch > 1 else d0
+                    elif mode_link == "mean":
+                        level = math.sqrt(0.5 * (d0 * d0 + d1 * d1))
+                    else:
+                        level = d0 if d0 >= d1 else d1
+                    l0 = 20.0 * math.log10(level) if level > 1e-9 else -180.0
+                    l1 = l0
+                if not hy_init:
+                    hy0 = l0
+                    hy1 = l1
+                    hy_init = True
+                else:
+                    hy0 = min(max(hy0, l0 - half_h), l0 + half_h)
+                    hy1 = min(max(hy1, l1 - half_h), l1 + half_h)
+                tgt0 = _lookup_db(hy0)
+                tgt1 = _lookup_db(hy1) if ch > 1 else tgt0
+            elif independent:
                 tgt0 = _lookup(d0)
                 tgt1 = _lookup(d1) if ch > 1 else tgt0
             else:
@@ -1035,15 +1152,31 @@ class UniversalCompressor:
 
             # gain cell and output
             gc0 = 10.0 ** (-gr0 * 0.05)
-            g0 = 10.0 ** ((-gr0 + makeup_db + auto_makeup * gr0) * 0.05)
-            y0 = dry0 * g0
+            if gd:
+                # GR distortion: v = gain-reduced signal, d = c2 v^2 + c3 v^3 through a DC
+                # blocker, cell output v + d, then makeup.
+                gg = gr0 if gr0 > 0.0 else 0.0
+                v = dry0 * gc0
+                dd = (k2a * gg + k2b * gg * gg) * v * v + (k3a * gg + k3b * gg * gg) * v * v * v
+                lp0 += gd_a * (dd - lp0)
+                y0 = (v + (dd - lp0)) * 10.0 ** ((makeup_db + auto_makeup * gr0) * 0.05)
+            else:
+                g0 = 10.0 ** ((-gr0 + makeup_db + auto_makeup * gr0) * 0.05)
+                y0 = dry0 * g0
             if stage != "none":
                 y0 = self._shape(y0)
             out[i, 0] = dry0 * one_minus_mix + y0 * mix
             if ch > 1:
                 gc1 = 10.0 ** (-gr1 * 0.05)
-                g1 = 10.0 ** ((-gr1 + makeup_db + auto_makeup * gr1) * 0.05)
-                y1 = dry1 * g1
+                if gd:
+                    gg = gr1 if gr1 > 0.0 else 0.0
+                    v = dry1 * gc1
+                    dd = (k2a * gg + k2b * gg * gg) * v * v + (k3a * gg + k3b * gg * gg) * v * v * v
+                    lp1 += gd_a * (dd - lp1)
+                    y1 = (v + (dd - lp1)) * 10.0 ** ((makeup_db + auto_makeup * gr1) * 0.05)
+                else:
+                    g1 = 10.0 ** ((-gr1 + makeup_db + auto_makeup * gr1) * 0.05)
+                    y1 = dry1 * g1
                 if stage != "none":
                     y1 = self._shape(y1)
                 out[i, 1] = dry1 * one_minus_mix + y1 * mix
@@ -1077,6 +1210,14 @@ class UniversalCompressor:
             self.release_memory[1] = mem1
             self.hold[1] = hold1
             self.fb_state[1] = fb1
+        self.hyst_level[0] = hy0
+        if ch > 1:
+            self.hyst_level[1] = hy1
+        self.hyst_init = hy_init
+        if gd:
+            self.gd_lp[0] = lp0
+            if ch > 1:
+                self.gd_lp[1] = lp1
         self.last_gr_db = np.array([gr0, gr1])[:ch]
         return out, gr_hist
 
@@ -1104,6 +1245,9 @@ class UniversalCompressor:
         out = np.empty_like(x)
         gr_hist = np.empty((n, ch), dtype=np.float64) if record_gr else None
         p = self.p
+        gd = self._gd_enabled()
+        if gd:
+            k2a, k2b, k3a, k3b = self.gd_coeffs
 
         for i in range(n):
             det_vals = np.empty(ch, dtype=np.float64)
@@ -1118,15 +1262,22 @@ class UniversalCompressor:
                 det_vals[c] = self._detector_value(src, c)
 
             linked = self._link(det_vals) if p.stereo_link != "independent" else 0.0
+            first = not self.hyst_init
             for c in range(ch):
                 level = linked if p.stereo_link != "independent" else det_vals[c]
                 level_db = 20.0 * math.log10(max(level, 1e-9))
-                tgt = target_gr(level_db, p)
-
-                # Static hysteresis is reported by the analyser but is not
-                # applied here. A direction-dependent threshold without a
-                # proper state model would create more artefacts than it
-                # explains. See docs/METHODOLOGY.md.
+                if self.hyst_db > 0.0:
+                    # Play operator (hysteresis_db) on the detector level in dB, per channel,
+                    # after the link and before the gain computer.
+                    if first:
+                        self.hyst_level[c] = level_db
+                    else:
+                        hh = 0.5 * self.hyst_db
+                        self.hyst_level[c] = min(max(self.hyst_level[c], level_db - hh),
+                                                 level_db + hh)
+                    tgt = target_gr(float(self.hyst_level[c]), p)
+                else:
+                    tgt = target_gr(level_db, p)
                 self.prev_level_db[c] = level_db
 
                 if self.opto:
@@ -1195,10 +1346,19 @@ class UniversalCompressor:
                                 self.gr[c] = tgt
 
                 g_cell = db_to_lin(-self.gr[c])
-                g_out = db_to_lin(-self.gr[c] + p.makeup_db + p.output_gain_db
-                                  + p.auto_makeup * self.gr[c])
                 dry = x[i, c]
-                wet = dry * g_out
+                if gd:
+                    # GR distortion in the gain cell (see CompressorParams.gr_dist_*).
+                    gg = max(float(self.gr[c]), 0.0)
+                    v = dry * g_cell
+                    dd = (k2a * gg + k2b * gg * gg) * v * v + (k3a * gg + k3b * gg * gg) * v * v * v
+                    self.gd_lp[c] += self.gd_alpha * (dd - self.gd_lp[c])
+                    wet = (v + (dd - self.gd_lp[c])) * db_to_lin(
+                        p.makeup_db + p.output_gain_db + p.auto_makeup * self.gr[c])
+                else:
+                    g_out = db_to_lin(-self.gr[c] + p.makeup_db + p.output_gain_db
+                                      + p.auto_makeup * self.gr[c])
+                    wet = dry * g_out
                 wet = self._shape(wet)
                 y = dry * (1.0 - p.mix) + wet * p.mix
                 out[i, c] = y
@@ -1208,6 +1368,8 @@ class UniversalCompressor:
                 self.fb_state[c] = dry * g_cell
                 if gr_hist is not None:
                     gr_hist[i, c] = self.gr[c]
+            if self.hyst_db > 0.0:
+                self.hyst_init = True
         self.last_gr_db = self.gr.copy()
         return out, gr_hist
 

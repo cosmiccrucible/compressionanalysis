@@ -471,14 +471,18 @@ AudioPage::AudioPage (AppContext& c)
       selector (c.deviceManager, 0, 256, 0, 256, false, false, false, false)
 {
     addAndMakeVisible (selector);
-    for (auto* l : { &lOut, &lIn })
+    for (auto* l : { &lOut, &lIn, &lOut2, &lIn2 })
         addAndMakeVisible (l);
     addAndMakeVisible (cOut);
     addAndMakeVisible (cIn);
+    addAndMakeVisible (cOut2);
+    addAndMakeVisible (cIn2);
     addAndMakeVisible (info);
     info.setJustificationType (juce::Justification::topLeft);
     cOut.onChange = [this] { if (! updating) applyChannels(); };
     cIn.onChange = [this] { if (! updating) applyChannels(); };
+    cOut2.onChange = [this] { if (! updating) applyChannels(); };
+    cIn2.onChange = [this] { if (! updating) applyChannels(); };
     ctx.deviceManager.addChangeListener (this);
 }
 
@@ -490,7 +494,7 @@ AudioPage::~AudioPage()
 void AudioPage::resized()
 {
     auto r = getLocalBounds().reduced (6);
-    selector.setBounds (r.removeFromTop (juce::jmin (r.getHeight() - 150, 330)));
+    selector.setBounds (r.removeFromTop (juce::jmin (r.getHeight() - 180, 330)));
     r.removeFromTop (6);
     auto row = r.removeFromTop (26);
     lOut.setBounds (row.removeFromLeft (110));
@@ -498,6 +502,13 @@ void AudioPage::resized()
     row.removeFromLeft (20);
     lIn.setBounds (row.removeFromLeft (100));
     cIn.setBounds (row.removeFromLeft (220));
+    r.removeFromTop (4);
+    row = r.removeFromTop (26);
+    lOut2.setBounds (row.removeFromLeft (110));
+    cOut2.setBounds (row.removeFromLeft (220));
+    row.removeFromLeft (20);
+    lIn2.setBounds (row.removeFromLeft (100));
+    cIn2.setBounds (row.removeFromLeft (220));
     r.removeFromTop (6);
     info.setBounds (r);
 }
@@ -519,6 +530,10 @@ void AudioPage::refresh()
     auto* dev = ctx.deviceManager.getCurrentAudioDevice();
     cOut.clear (juce::dontSendNotification);
     cIn.clear (juce::dontSendNotification);
+    cOut2.clear (juce::dontSendNotification);
+    cIn2.clear (juce::dontSendNotification);
+    cOut2.addItem ("none (mono unit)", kNoSecond);
+    cIn2.addItem ("none (mono unit)", kNoSecond);
     if (dev == nullptr)
     {
         info.setText ("No audio device open.", juce::dontSendNotification);
@@ -535,6 +550,16 @@ void AudioPage::refresh()
         ctx.inChannel = firstActive (dev->getActiveInputChannels());
         cOut.setSelectedId (ctx.outChannel + 1, juce::dontSendNotification);
         cIn.setSelectedId (ctx.inChannel + 1, juce::dontSendNotification);
+        // The second pair (stereo link take): the second active channel, if any.
+        for (int i = 0; i < on.size(); ++i)
+            cOut2.addItem (juce::String (i + 1) + ": " + on[i], i + 1);
+        for (int i = 0; i < in.size(); ++i)
+            cIn2.addItem (juce::String (i + 1) + ": " + in[i], i + 1);
+        auto second = [] (const juce::BigInteger& m, int first) { return m.findNextSetBit (first + 1); };
+        ctx.outChannel2 = second (dev->getActiveOutputChannels(), ctx.outChannel);
+        ctx.inChannel2 = second (dev->getActiveInputChannels(), ctx.inChannel);
+        cOut2.setSelectedId (ctx.outChannel2 >= 0 ? ctx.outChannel2 + 1 : kNoSecond, juce::dontSendNotification);
+        cIn2.setSelectedId (ctx.inChannel2 >= 0 ? ctx.inChannel2 + 1 : kNoSecond, juce::dontSendNotification);
 
         const double sr = dev->getCurrentSampleRate();
         auto ms = [sr] (int s) { return juce::String (1000.0 * s / sr, 2); };
@@ -544,7 +569,9 @@ void AudioPage::refresh()
                       + "Reported latency: in " + juce::String (dev->getInputLatencyInSamples()) + " samples ("
                       + ms (dev->getInputLatencyInSamples()) + " ms), out " + juce::String (dev->getOutputLatencyInSamples())
                       + " samples (" + ms (dev->getOutputLatencyInSamples()) + " ms)\n"
-                      + "Mono capture: one output channel plays, one input channel records.",
+                      + "Mono capture: one output channel plays, one input channel records. "
+                      + "Stereo unit (Channels = 2 on the Unit page): also pick a second output / input channel "
+                      + "for the stereo link take (left on 1, right on 2); with 'none' that take is not offered.",
                       juce::dontSendNotification);
         if (ctx.project.isOpen() && ! ctx.project.usePlugin() && ctx.project.sampleRate() != (int) std::lround (sr))
             ctx.project.set ("sample_rate", (int) std::lround (sr));
@@ -564,6 +591,23 @@ void AudioPage::applyChannels()
     setup.outputChannels.clear();
     setup.inputChannels.setBit (juce::jmax (0, cIn.getSelectedId() - 1));
     setup.outputChannels.setBit (juce::jmax (0, cOut.getSelectedId() - 1));
+    // The device reports active channels as a mask, read back lowest first: a second channel at or
+    // below the first would swap the roles and move the mono takes, so it is refused.
+    auto second = [this] (juce::ComboBox& c2, juce::ComboBox& c1, juce::BigInteger& mask, const char* what)
+    {
+        const int id = c2.getSelectedId();
+        if (id == kNoSecond || id <= 0)
+            return;
+        if (id <= c1.getSelectedId())
+        {
+            ctx.log (juce::String ("Audio: the 2nd ") + what + " must be a higher channel than the first; ignored");
+            c2.setSelectedId (kNoSecond, juce::dontSendNotification);
+            return;
+        }
+        mask.setBit (id - 1);
+    };
+    second (cIn2, cIn, setup.inputChannels, "input");
+    second (cOut2, cOut, setup.outputChannels, "output");
     const auto err = ctx.deviceManager.setAudioDeviceSetup (setup, true);
     if (err.isNotEmpty())
         ctx.log ("Audio: " + err);

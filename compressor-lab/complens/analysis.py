@@ -1096,9 +1096,10 @@ def analyze_capture(probe_path: str | Path, processed_path: str | Path,
         sc_fit=sc["fit"],
         output_fit=output_fit,
         stereo_link=stereo["mode"],
-        hysteresis_db=static["hysteresis_db"],
+        hysteresis_db=0.0,      # Revision 8: the staircase loop is only reported (below), never applied
         curve=curve_info["curve"],
     )
+    params.apparent_hysteresis_db = float(static["hysteresis_db"])
     params.ratio_curve = curve_info.get("ratio_curve", [])
     dynamics_fit = None
     if fit_dynamics:

@@ -1,9 +1,23 @@
 // CompLensCore.h - portable runtime compressor core for CompLens models.
 //
 // C++17, no JUCE, no allocation after construction, ASCII only.
-// Loads a CompLens model from a flat float array (format version 3, or the older
-// versions 2 / 1; written by complens/node_format.py) and reproduces complens/model.py
+// Loads a CompLens model from a flat float array (format version 4, or the older
+// versions 3 / 2 / 1; written by complens/node_format.py) and reproduces complens/model.py
 // UniversalCompressor.process() / _process_fast().
+//
+// Revision 8 (version 4):
+//  * Hysteresis: a play (backlash) operator of width h = hysteresis_db (dB) on the detector
+//    level in dB, per channel, after the stereo link and before the gain computer:
+//    lvl_eff = min(max(lvl_eff, lvl_db - h/2), lvl_db + h/2), initialised to the first
+//    sample's level. h = 0 leaves the code path unchanged.
+//  * GR distortion: in the gain cell, with v = g * x (gain-reduced signal before makeup, mix
+//    and output stage) and G the current GR in dB (>= 0): c2 = k2[0]*G + k2[1]*G^2,
+//    c3 = k3[0]*G + k3[1]*G^2, d = c2*v^2 + c3*v^3; d passes a one-pole DC blocker at
+//    gr_dist_dc_hz and the cell output is v + d. Runtime toggle setGrDistortion() (node
+//    parameter "GR Distortion"), default = the model's gr_dist_enabled. Off or all
+//    coefficients 0 = unchanged output. The feedback detector observes v (without d).
+//  * Stereo link (setStereoLink, node parameter "Stereo Link"): 0 max, 1 mean, 2 sum,
+//    3 independent. The generated SNEX / C++ headers use 0 max, 1 mean, 2 independent, 3 sum.
 //
 // Release: single / program / dual / legacy auto, and the opto forms (K parallel branches
 // combined by sum or max, with the dose, level-attack, hist, histmid, creep and lin
@@ -54,7 +68,8 @@ namespace runtime
 namespace format
 {
 constexpr float kMagic = 7031.0f;
-constexpr int kVersion = 3;
+constexpr int kVersion = 4;
+constexpr int kVersion3 = 3;
 constexpr int kVersion2 = 2;
 constexpr int kVersion1 = 1;
 constexpr int kHeader = 3;
@@ -147,6 +162,11 @@ enum BlockField
 };
 constexpr int kBehaviourOffset = kLength;
 constexpr int kLengthV3 = kBehaviourOffset + 2 + kMaxBehaviours * kBlockSize; // 537, version 3
+// Version 4: Revision 8 block [count, hysteresis_db, gr_dist_enabled, k2[0], k2[1], k3[0], k3[1],
+// dc_hz] after the version 3 array (mirrors GRD_FIELDS in complens/node_format.py).
+constexpr int kGrdOffset = kLengthV3;
+constexpr int kGrdCount = 7;
+constexpr int kLengthV4 = kGrdOffset + 1 + kGrdCount;                        // 545, version 4
 } // namespace format
 
 // Enum values stored in the model array.
@@ -259,6 +279,13 @@ struct Model
     int behaviourName[format::kMaxBehaviours] = {};
     bool behaviourMeasured[format::kMaxBehaviours] = {};
     ReleaseSpec behaviours[format::kMaxBehaviours];
+
+    // Revision 8 (version 4; 0 / off for older versions).
+    double hysteresisDb = 0.0;
+    bool grDistEnabled = false;
+    double grDistK2[2] = {};
+    double grDistK3[2] = {};
+    double grDistDcHz = 5.0;
 };
 
 // Decodes one version 3 behaviour block (see format::BlockField). False on bad flags,
@@ -324,11 +351,12 @@ inline bool decodeBlock(const float* b, int& nameId, bool& measured, ReleaseSpec
     return true;
 }
 
-// Validate and decode a version 1 (335), version 2 (337) or version 3 (537) array. Returns
+// Validate and decode a version 1 (335), 2 (337), 3 (537) or 4 (545) array. Returns
 // false (out untouched) on a wrong magic, unknown version, a declared length that does
 // not belong to the version, a short array, bad counts/enums, a bad extension
-// block (extCount < 1, negative or non-finite release_lin_db_s), a bad behaviour section
-// or a non-finite value. Trailing floats beyond the declared length are ignored.
+// block (extCount < 1, negative or non-finite release_lin_db_s), a bad behaviour section,
+// a bad revision 8 block (count < 7, negative hysteresis or DC frequency, enabled flag not
+// 0 / 1) or a non-finite value. Trailing floats beyond the declared length are ignored.
 inline bool decodeModel(const float* d, int n, Model& out)
 {
     using namespace format;
@@ -338,6 +366,8 @@ inline bool decodeModel(const float* d, int n, Model& out)
         return false;
     int length;
     if (d[1] == static_cast<float>(kVersion))
+        length = kLengthV4;
+    else if (d[1] == static_cast<float>(kVersion3))
         length = kLengthV3;
     else if (d[1] == static_cast<float>(kVersion2))
         length = kLength;
@@ -357,7 +387,7 @@ inline bool decodeModel(const float* d, int n, Model& out)
     };
     const float* s = d + kHeader;
     if (!isInt(s[kTopology], 0, 1) || !isInt(s[kDetector], 0, 1)
-        || !isInt(s[kReleaseMode], 0, length == kLengthV3 ? 4 : 3) || !isInt(s[kKneeShape], 0, 2)
+        || !isInt(s[kReleaseMode], 0, length >= kLengthV3 ? 4 : 3) || !isInt(s[kKneeShape], 0, 2)
         || !isInt(s[kSidechainSource], 0, 2) || !isInt(s[kStereoLink], 0, 3)
         || !isInt(s[kOutputStage], 0, 3))
         return false;
@@ -438,7 +468,7 @@ inline bool decodeModel(const float* d, int n, Model& out)
     for (int i = 0; i < m.tableCount; ++i)
         m.table[i] = d[kTableOffset + 2 + i];
 
-    if (length == kLengthV3)
+    if (length >= kLengthV3)
     {
         const float cnt = d[kBehaviourOffset];
         const float def = d[kBehaviourOffset + 1];
@@ -464,6 +494,22 @@ inline bool decodeModel(const float* d, int n, Model& out)
         }
         m.behaviourCount = count;
         m.behaviourDefault = static_cast<int>(def);
+    }
+
+    if (length == kLengthV4)
+    {
+        const float* g = d + kGrdOffset;
+        if (!(g[0] >= static_cast<float>(kGrdCount)) || g[0] != std::floor(g[0]))
+            return false;
+        if (!(g[1] >= 0.0f) || !isInt(g[2], 0, 1) || !(g[7] >= 0.0f))
+            return false;
+        m.hysteresisDb = g[1];
+        m.grDistEnabled = g[2] > 0.5f;
+        m.grDistK2[0] = g[3];
+        m.grDistK2[1] = g[4];
+        m.grDistK3[0] = g[5];
+        m.grDistK3[1] = g[6];
+        m.grDistDcHz = g[7];
     }
 
     out = m;
@@ -501,6 +547,7 @@ public:
         mix_ = std::min(std::max(m.mix, 0.0), 1.0);
         stereoLink_ = m.stereoLink;
         sidechainSource_ = m.sidechainSource;
+        setGrDistortion(m.grDistEnabled);
         hpfSet_ = false;
         lpfSet_ = false;
         updateAll();
@@ -584,7 +631,21 @@ public:
     void setReleaseMs(float v) { releaseMs_ = std::max(0.1, static_cast<double>(v)); updateTimeCoefficients(); }
     void setMakeupDb(float v) { makeupDb_ = v; updateGain(); }
     void setMix(float v) { mix_ = std::min(std::max(static_cast<double>(v), 0.0), 1.0); }
+    // Node enum: 0 max, 1 mean, 2 sum, 3 independent.
     void setStereoLink(int v) { stereoLink_ = std::min(std::max(v, 0), 3); }
+    // GR distortion toggle (node parameter "GR Distortion"). A change clears the DC tracker
+    // state of every channel, so a toggle leaves no stale offset. Like the other setters this
+    // must not run concurrently with process().
+    void setGrDistortion(bool on)
+    {
+        if (on != grDistOn_)
+        {
+            grDistOn_ = on;
+            for (auto& c : ch_)
+                c.gdLp = 0.0;
+        }
+    }
+    bool getGrDistortion() const { return grDistOn_; }
     void setSidechainSource(int v) { sidechainSource_ = std::min(std::max(v, 0), 2); }
     // Overrides the model's highpass (or adds one in a free slot when hz > 20).
     void setSidechainHPF(float hz) { hpfHz_ = hz; hpfSet_ = true; updateFilters(); }
@@ -643,6 +704,12 @@ public:
         const double makeupDb = makeupDb_ + m.outputGainDb;
         const double autoMakeup = m.autoMakeup;
         const bool stage = m.outputStage != kStageNone;
+        const double hystDb = m.hysteresisDb;
+        const double halfH = 0.5 * hystDb;
+        const bool gd = grDistOn_ && (m.grDistK2[0] != 0.0 || m.grDistK2[1] != 0.0
+                                      || m.grDistK3[0] != 0.0 || m.grDistK3[1] != 0.0);
+        const double gdAlpha = (m.grDistDcHz > 0.0)
+                                   ? -std::expm1(-2.0 * kPi * m.grDistDcHz / sampleRate_) : 0.0;
 
         float blockMin = 1.0f;
         float lastGr = 0.0f;
@@ -685,7 +752,55 @@ public:
             }
 
             double tgt[kMaxChannels];
-            if (independent)
+            if (hystDb > 0.0)
+            {
+                // Play operator on the detector level in dB, per channel, after the link.
+                double lvl[kMaxChannels];
+                if (independent)
+                {
+                    for (int c = 0; c < nc; ++c)
+                        lvl[c] = levelToDb(det[c]);
+                }
+                else
+                {
+                    double level;
+                    if (stereoLink_ == kLinkSum)
+                    {
+                        level = 0.0;
+                        for (int c = 0; c < nc; ++c)
+                            level += det[c];
+                    }
+                    else if (stereoLink_ == kLinkMean)
+                    {
+                        double acc = 0.0;
+                        for (int c = 0; c < nc; ++c)
+                            acc += det[c] * det[c];
+                        level = std::sqrt(acc / static_cast<double>(nc));
+                    }
+                    else
+                    {
+                        level = det[0];
+                        for (int c = 1; c < nc; ++c)
+                            level = std::max(level, det[c]);
+                    }
+                    const double ldb = levelToDb(level);
+                    for (int c = 0; c < nc; ++c)
+                        lvl[c] = ldb;
+                }
+                for (int c = 0; c < nc; ++c)
+                {
+                    ChannelState& cs = ch_[c];
+                    if (!cs.hystInit)
+                    {
+                        cs.hyst = lvl[c];
+                        cs.hystInit = true;
+                    }
+                    else
+                        cs.hyst = std::min(std::max(cs.hyst, lvl[c] - halfH), lvl[c] + halfH);
+                    tgt[c] = targetGr(cs.hyst);
+                }
+            }
+            else if (independent)
             {
                 for (int c = 0; c < nc; ++c)
                     tgt[c] = targetGr(levelToDb(det[c]));
@@ -792,8 +907,25 @@ public:
                 }
 
                 const double gc = std::exp(-cs.gr * kDbToNeper);
-                const double g = std::exp((-cs.gr + makeupDb + autoMakeup * cs.gr) * kDbToNeper);
-                double y = dry[c] * g;
+                double y;
+                if (gd)
+                {
+                    // GR distortion: v = gain-reduced signal, d = c2 v^2 + c3 v^3 through the
+                    // DC blocker (a one-pole tracker that is subtracted), cell output v + d.
+                    const double gg = cs.gr > 0.0 ? cs.gr : 0.0;
+                    const double v = dry[c] * gc;
+                    const double dd = (m.grDistK2[0] * gg + m.grDistK2[1] * gg * gg) * v * v
+                                      + (m.grDistK3[0] * gg + m.grDistK3[1] * gg * gg) * v * v * v;
+                    cs.gdLp += gdAlpha * (dd - cs.gdLp);
+                    if (std::fabs(cs.gdLp) < 1.0e-30)
+                        cs.gdLp = 0.0;          // no denormals after long silence
+                    y = (v + (dd - cs.gdLp)) * std::exp((makeupDb + autoMakeup * cs.gr) * kDbToNeper);
+                }
+                else
+                {
+                    const double g = std::exp((-cs.gr + makeupDb + autoMakeup * cs.gr) * kDbToNeper);
+                    y = dry[c] * g;
+                }
                 if (stage)
                     y = shape(y);
                 io[c][i] = static_cast<float>(dry[c] * (1.0 - mix) + y * mix);
@@ -850,12 +982,17 @@ private:
         Biquad filter[format::kFilterSlots];
         double rms = 0.0, peak = 0.0, gr = 0.0, grFast = 0.0, grSlow = 0.0;
         double memory = 0.0, hold = 0.0, fb = 0.0;
+        double hyst = 0.0;                          // play operator state (dB)
+        bool hystInit = false;
+        double gdLp = 0.0;                          // GR distortion DC tracker
         double oy[format::kMaxOptoBranches] = {};   // opto branch states
         void reset()
         {
             for (auto& f : filter)
                 f.reset();
             rms = peak = gr = grFast = grSlow = memory = hold = fb = 0.0;
+            hyst = gdLp = 0.0;
+            hystInit = false;
             for (auto& y : oy)
                 y = 0.0;
         }
@@ -1328,6 +1465,7 @@ private:
     double inputGainDb_ = 0.0, thresholdDb_ = -20.0, ratio_ = 4.0, kneeDb_ = 0.0;
     double attackMs_ = 10.0, releaseMs_ = 100.0, makeupDb_ = 0.0, mix_ = 1.0;
     int stereoLink_ = kLinkMax, sidechainSource_ = kScInput;
+    bool grDistOn_ = false;
     double hpfHz_ = 20.0, lpfHz_ = 20000.0;
     bool hpfSet_ = false, lpfSet_ = false;
 

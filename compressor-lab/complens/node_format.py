@@ -1,4 +1,4 @@
-"""Flat float-array model format for the CompLens runtime node (version 3).
+"""Flat float-array model format for the CompLens runtime node (version 4).
 
 Layout (all float32 values, see docs/hise-node-design.md):
 
@@ -12,6 +12,8 @@ Layout (all float32 values, see docs/hise-node-design.md):
     then  output table    count, range, 129 values   (end of version 1, 335 floats)
     then  extension block extCount, release_lin_db_s  (version 2, 337 floats)
     then  behaviours      count (0..3), default index, 3 x BLOCK_SIZE  (version 3, 537 floats)
+    then  rev8 block      count, hysteresis_db, gr_dist_enabled, k2[2], k3[2], dc_hz
+                                                                  (version 4, 545 floats)
 
 Version 2 = version 1 unchanged + the extension block. Version 3 = version 2 + the
 switchable-release section: up to 3 release behaviour blocks (see BLOCK_FIELDS), the
@@ -20,10 +22,21 @@ measured flag. The blocks are stored in display order (measured first), the inde
 a behaviour is its position, and the node's "Release Type" parameter selects it.
 In a version 3 file the scalar block (release fields, attack) describes the default
 behaviour, so it is also the reference for the node's Attack and Release knobs.
-The encoder writes version 2 for a model without behaviours and without the opto
-release mode (so those arrays are unchanged), version 3 otherwise; the decoder also
-accepts version 1 (release_lin_db_s = 0) and version 2.
+Version 4 = version 3 (the behaviour section is always present, count 0 for a plain model)
++ the Revision 8 block: [count (7), hysteresis_db, gr_dist_enabled, gr_dist_k2[0], k2[1],
+gr_dist_k3[0], k3[1], gr_dist_dc_hz] (see GRD_FIELDS). The encoder writes the lowest version
+that holds the model: 2 for a model without behaviours and without the opto release mode (so
+those arrays are unchanged), 3 with behaviours, 4 when the model uses hysteresis_db > 0 or
+the GR distortion (enabled or any coefficient non-zero); version 4 can be forced for any model
+and then equals the version 3 array with the version, the length and the appended block
+changed. The decoder also accepts versions 1 (release_lin_db_s = 0), 2 and 3 (no hysteresis,
+no GR distortion).
 Future fields are appended and bump the version.
+
+Stereo Link (node enum, stored in the scalar block and the "Stereo Link" node parameter):
+0 max, 1 mean, 2 sum, 3 independent (STEREO_LINK). The generated SNEX / C++ headers use their
+own backward compatible order 0 max, 1 mean, 2 independent, 3 sum (EXPORT_STEREO_LINK in
+export.py); the two orders differ only in 2 and 3.
 
 hise/ThirdParty/src/CompLensCore.h mirrors this layout (enum Scalar and the
 offsets in namespace format). tests/test_node_format.py checks that the
@@ -41,11 +54,13 @@ import numpy as np
 
 from .export import _clean_curve
 from .model import (RELEASE_BEHAVIOUR_NAMES, RELEASE_BLOCK_FIELDS, CompressorParams,
-                    behaviour_order, behaviour_params, default_behaviour, opto_branch_count)
+                    behaviour_order, behaviour_params, default_behaviour, gr_dist_active,
+                    opto_branch_count)
 from .profiles import _v, get_profile
 
 MAGIC = 7031.0
-VERSION = 3
+VERSION = 4
+VERSION_3 = 3
 VERSION_2 = 2
 VERSION_1 = 1
 HEADER = 3
@@ -128,9 +143,19 @@ BLOCK_SIZE = len(BLOCK_FIELDS)                 # 66
 _B = {name: i for i, name in enumerate(BLOCK_FIELDS)}
 LENGTH_V3 = BEHAVIOUR_OFFSET + 2 + MAX_BEHAVIOURS * BLOCK_SIZE   # 537
 
+# Version 4: Revision 8 block after the behaviour section.
+GRD_OFFSET = LENGTH_V3
+GRD_FIELDS = ("hysteresis_db", "gr_dist_enabled", "gr_dist_k2_0", "gr_dist_k2_1",
+              "gr_dist_k3_0", "gr_dist_k3_1", "gr_dist_dc_hz")
+GRD_COUNT = len(GRD_FIELDS)                    # 7
+LENGTH_V4 = GRD_OFFSET + 1 + GRD_COUNT         # 545
+
 RELEASE_TYPE = "Release Type"   # discrete behaviour selector, version 3 models only
+GR_DISTORTION = "GR Distortion"  # 0 / 1 toggle, version 4 models only
 NODE_PARAMETERS = ("Input", "Threshold", "Ratio", "Knee", "Attack", "Release",
                    "Makeup", "Mix", "Stereo Link", "SC Source", "SC HPF", "SC LPF")
+# Every parameter of the CompLensComp node in index order (CompLensComp.h enum Parameters).
+NODE_PARAMETER_ORDER = NODE_PARAMETERS + ("Bypass", RELEASE_TYPE, GR_DISTORTION)
 
 
 def _enum(values: tuple[str, ...], name: str, what: str) -> float:
@@ -278,12 +303,20 @@ def _block_floats(name: str, block: dict[str, Any], r: CompressorParams) -> list
     return v
 
 
+def needs_v4(p: CompressorParams) -> bool:
+    """True when the model uses hysteresis_db or the GR distortion (so only version 4 holds it)."""
+    return p.hysteresis_db > 0.0 or bool(p.gr_dist_enabled) or gr_dist_active(p)
+
+
 def encode(p: CompressorParams, legacy_curve: bool = False,
            version: int | None = None) -> list[float]:
     """Flatten a model to the float array (float32-exact values).
 
-    version None = 2 for a model without release behaviours and without the opto release
-    mode (the array is then exactly the version 2 one), 3 otherwise; 3 can be forced.
+    version None = the lowest version that holds the model: 2 for a model without release
+    behaviours, without the opto release mode and without hysteresis / GR distortion (the array
+    is then exactly the version 2 one), 3 with release behaviours, 4 when hysteresis_db > 0 or
+    the GR distortion is used. 3 and 4 can be forced (4 for any model); 2 and 3 raise for a
+    model that needs a later version.
     The scalar block (and the taus / lin release fields) describe the default behaviour.
 
     legacy_curve=True uses export._clean_curve(p.curve, 64) exactly as the
@@ -293,13 +326,15 @@ def encode(p: CompressorParams, legacy_curve: bool = False,
     if len(beh) > MAX_BEHAVIOURS:
         raise ValueError(f"the node format holds at most {MAX_BEHAVIOURS} behaviours")
     if version is None:
-        version = 3 if beh else 2
-    if version not in (2, 3):
-        raise ValueError("encode writes version 2 or 3")
+        version = 4 if needs_v4(p) else (3 if beh else 2)
+    if version not in (2, 3, 4):
+        raise ValueError("encode writes version 2, 3 or 4")
     if beh and version == 2:
         raise ValueError("release behaviours and the opto release mode need version 3")
+    if version < 4 and needs_v4(p):
+        raise ValueError("hysteresis_db and the GR distortion need version 4")
     top = beh[default_idx][2] if beh else p     # release fields of the default behaviour
-    length = LENGTH_V3 if version == 3 else LENGTH_V2
+    length = {2: LENGTH_V2, 3: LENGTH_V3, 4: LENGTH_V4}[version]
     sv = _scalar_values(top)
     data: list[float] = [MAGIC, float(version), float(length)]
     data.extend(_fin(sv[name]) for name in SCALARS)
@@ -350,12 +385,20 @@ def encode(p: CompressorParams, legacy_curve: bool = False,
     data.append(float(EXT_COUNT))
     data.append(max(0.0, _fin(top.release_lin_db_s)))
 
-    if version == 3:
+    if version >= 3:
         data.append(float(len(beh)))
         data.append(float(default_idx))
         for name, block, r in beh:
             data.extend(_block_floats(name, block, r))
         data.extend([0.0] * ((MAX_BEHAVIOURS - len(beh)) * BLOCK_SIZE))
+
+    if version == 4:
+        k2 = [float(v) for v in p.gr_dist_k2[:2]] + [0.0, 0.0]
+        k3 = [float(v) for v in p.gr_dist_k3[:2]] + [0.0, 0.0]
+        data.append(float(GRD_COUNT))
+        data.extend((max(0.0, _fin(p.hysteresis_db)), 1.0 if p.gr_dist_enabled else 0.0,
+                     _fin(k2[0]), _fin(k2[1]), _fin(k3[0]), _fin(k3[1]),
+                     max(0.0, _fin(p.gr_dist_dc_hz))))
 
     assert len(data) == length, (len(data), length)
     return [_f32(v) for v in data]
@@ -368,6 +411,8 @@ def decode(data: list[float]) -> dict[str, Any]:
     if data[0] != MAGIC:
         raise ValueError("bad magic")
     if data[1] == float(VERSION):
+        length = LENGTH_V4
+    elif data[1] == float(VERSION_3):
         length = LENGTH_V3
     elif data[1] == float(VERSION_2):
         length = LENGTH_V2
@@ -390,7 +435,7 @@ def decode(data: list[float]) -> dict[str, Any]:
     out["release_lin_db_s"] = lin
     scalars = {name: data[HEADER + i] for i, name in enumerate(SCALARS)}
     out["scalars"] = scalars
-    if not (0.0 <= scalars["release_mode"] <= (4.0 if length == LENGTH_V3 else 3.0)) \
+    if not (0.0 <= scalars["release_mode"] <= (4.0 if length >= LENGTH_V3 else 3.0)) \
             or scalars["release_mode"] != math.floor(scalars["release_mode"]):
         raise ValueError("bad release_mode")
     enums = {"topology": TOPOLOGY, "detector": DETECTOR, "release_mode": RELEASE_MODE,
@@ -413,9 +458,30 @@ def decode(data: list[float]) -> dict[str, Any]:
     out["output_table"] = list(data[TABLE_OFFSET + 2: TABLE_OFFSET + 2 + n])
     out["behaviours"] = []
     out["default_behaviour"] = 0
-    if length == LENGTH_V3:
+    if length >= LENGTH_V3:
         _decode_behaviours(data, out)
+    out["hysteresis_db"] = 0.0
+    out["gr_dist"] = {"enabled": False, "k2": [0.0, 0.0], "k3": [0.0, 0.0], "dc_hz": 5.0}
+    if length == LENGTH_V4:
+        _decode_rev8(data, out)
     return out
+
+
+def _decode_rev8(data: list[float], out: dict[str, Any]) -> None:
+    if data[GRD_OFFSET] < GRD_COUNT or data[GRD_OFFSET] != math.floor(data[GRD_OFFSET]):
+        raise ValueError("bad revision 8 count")
+    v = {n: float(data[GRD_OFFSET + 1 + i]) for i, n in enumerate(GRD_FIELDS)}
+    if v["hysteresis_db"] < 0.0:
+        raise ValueError("negative hysteresis_db")
+    if not _is_int(v["gr_dist_enabled"], 0, 1):
+        raise ValueError("bad gr_dist_enabled")
+    if v["gr_dist_dc_hz"] < 0.0:
+        raise ValueError("negative gr_dist_dc_hz")
+    out["hysteresis_db"] = v["hysteresis_db"]
+    out["gr_dist"] = {"enabled": bool(v["gr_dist_enabled"]),
+                      "k2": [v["gr_dist_k2_0"], v["gr_dist_k2_1"]],
+                      "k3": [v["gr_dist_k3_0"], v["gr_dist_k3_1"]],
+                      "dc_hz": v["gr_dist_dc_hz"]}
 
 
 def _is_int(v: float, lo: int, hi: int) -> bool:
@@ -502,6 +568,8 @@ def node_parameters(p: CompressorParams) -> dict[str, float]:
     }
     if beh:
         out[RELEASE_TYPE] = float(default_idx)   # index into the behaviours (display order)
+    if needs_v4(p):
+        out[GR_DISTORTION] = 1.0 if p.gr_dist_enabled else 0.0
     return out
 
 

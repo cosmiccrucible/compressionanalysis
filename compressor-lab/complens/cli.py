@@ -370,6 +370,188 @@ def cmd_distortion_vs_release(args: argparse.Namespace) -> int:
     return 0
 
 
+def _make_probe_report(man: dict, wav: Path, js: Path) -> None:
+    print(f"wrote {wav}")
+    print(f"wrote {js}")
+    print(f"duration {man['duration']:.1f} s ({man['duration'] / 60.0:.1f} min), "
+          f"{man['sample_rate']} Hz, {man['channels']} ch, peak {man.get('peak_dbfs', float('nan')):.1f} dBFS")
+    for w in man.get("plan", {}).get("warnings", []):
+        print(f"warning: {w}")
+
+
+def cmd_make_probe(args: argparse.Namespace) -> int:
+    """Revision 8 probes: hysteresis, detector, stereo-link (levels planned from a reference model)."""
+    from . import detector_probe, hysteresis_probe, stereo_link_probe
+    try:
+        model = _load_model_arg(args.model)
+        markers = not args.no_markers
+        if args.kind == "hysteresis":
+            cfg = hysteresis_probe.HysteresisConfig(sample_rate=args.sr)
+            wav, js, man = hysteresis_probe.write_hysteresis_probe(
+                args.out, model, cfg, markers=markers, bit_depth=args.bit_depth)
+        elif args.kind == "detector":
+            cfg = detector_probe.DetectorConfig(sample_rate=args.sr)
+            wav, js, man = detector_probe.write_detector_probe(
+                args.out, model, cfg, markers=markers, bit_depth=args.bit_depth)
+        else:
+            cfg = stereo_link_probe.StereoLinkConfig(sample_rate=args.sr)
+            wav, js, man = stereo_link_probe.write_stereo_link_probe(
+                args.out, model, cfg, markers=markers, bit_depth=args.bit_depth)
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    _make_probe_report(man, wav, js)
+    return 0
+
+
+def _probe_audio(path: str) -> tuple[np.ndarray, int]:
+    x, sr = read_wav(path)
+    return x, sr
+
+
+def cmd_analyze_hysteresis(args: argparse.Namespace) -> int:
+    from . import hysteresis_probe as hp
+    try:
+        res = hp.analyze_hysteresis(args.probe, args.recorded, args.manifest)
+        if args.model:
+            import dataclasses
+            model = _load_model_arg(args.model)
+            audio, sr = _probe_audio(args.probe)
+            manifest = json.loads(Path(args.manifest or Path(args.probe).with_name("probe.json")
+                                        ).read_text(encoding="utf-8"))
+
+            def simulate(h: float) -> np.ndarray:
+                m = dataclasses.replace(model, hysteresis_db=float(h))
+                _, gr = UniversalCompressor(m, sr, 1).process(audio[:, :1], record_gr=True)
+                return hp.settled_from_gr(gr, manifest, sr)
+
+            if res.get("valid", True):
+                res["fit"] = hp.fit_hysteresis(simulate, res)
+    except (ValueError, FileNotFoundError, StopIteration) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    jp = hp.save_hysteresis(res, args.out)
+    print(f"wrote {jp}")
+    if res.get("markers"):
+        _print_markers(res["markers"])
+    if not res.get("valid", True):
+        print(f"error: invalid take: {'; '.join(res['reasons'])}", file=sys.stderr)
+        return 3
+    for name, st in res["staircases"].items():
+        print(f"  dwell {st['dwell_s']:g} s: loop width {st['width_db']} dB, "
+              f"max up/down GR gap {st['max_gap_db']} dB, max drift {st['max_drift_db']:.2f} dB")
+    print(f"  verdict: {res['verdict']} ({'; '.join(res['reasons'])})")
+    if "fit" in res:
+        f = res["fit"]
+        print(f"  fit: h {f['h_db']:.2f} dB, error {f['error_db']:.3f} dB (h = 0: "
+              f"{f['error_at_zero_db']:.3f} dB), significant: {f['significant']}")
+        if not f["significant"]:
+            print("  note: the model must apply hysteresis_db (Revision 8 DSP) for the fit to move")
+    return 0
+
+
+def cmd_analyze_detector(args: argparse.Namespace) -> int:
+    from . import detector_probe as dp
+    try:
+        res = dp.analyze_detector(args.probe, args.recorded, args.manifest)
+        if args.model:
+            import dataclasses
+            model = _load_model_arg(args.model)
+            audio, sr = _probe_audio(args.probe)
+            manifest = json.loads(Path(args.manifest or Path(args.probe).with_name("probe.json")
+                                        ).read_text(encoding="utf-8"))
+
+            def simulate(params: dict) -> np.ndarray:
+                m = dataclasses.replace(model, **params)
+                _, gr = UniversalCompressor(m, sr, 1).process(audio[:, :1], record_gr=True)
+                return gr[:, 0]
+
+            if res.get("valid", True):
+                res["fit"] = dp.fit_detector(simulate, res, manifest=manifest)
+    except (ValueError, FileNotFoundError, StopIteration) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    jp = dp.save_detector(res, args.out)
+    print(f"wrote {jp}")
+    if res.get("markers"):
+        _print_markers(res["markers"])
+    if not res.get("valid", True):
+        print(f"error: invalid take: {'; '.join(res['reasons'])}", file=sys.stderr)
+        return 3
+    print("  rate Hz   |H|    phase deg   GR mean dB")
+    for r in res["rates"]:
+        if r.get("valid"):
+            print(f"  {r['rate_hz']:7.2f}  {r['mag']:6.3f}  {r['phase_deg']:9.1f}  {r['gr_mean_db']:9.2f}")
+    fo = res["first_order"]
+    if fo.get("tau_ms") is not None:
+        print(f"  first order: H0 {fo['h0']:.3f}, tau {fo['tau_ms']:.1f} ms, corner {fo['corner_hz']:.1f} Hz")
+    if "fit" in res:
+        f = res["fit"]
+        print(f"  best candidate {f['best']['params']}: error {f['best']['error']:.4f} "
+              f"(current {f['current']['error']:.4f}), improvement {f['improvement'] * 100:.0f} %, "
+              f"improved: {f['improved']}")
+    return 0
+
+
+def cmd_analyze_stereo_link(args: argparse.Namespace) -> int:
+    from . import stereo_link_probe as sp
+    try:
+        model = _load_model_arg(args.model)
+        res = sp.analyze_stereo_link(args.probe, args.recorded, model, args.manifest)
+    except (ValueError, FileNotFoundError, StopIteration) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    jp = sp.save_stereo_link(res, args.out)
+    print(f"wrote {jp}")
+    if res.get("markers"):
+        _print_markers(res["markers"])
+    if not res.get("valid", True):
+        print(f"error: invalid take: {'; '.join(res['reasons'])}", file=sys.stderr)
+        return 3
+    for w in res["warnings"]:
+        print(f"warning: {w}")
+    print("  shape errors (dB rms, one offset per candidate removed): "
+          + ", ".join(f"{k} {v:.2f}" for k, v in res["errors"].items()))
+    print("  offsets (dB): " + ", ".join(f"{k} {v:+.2f}" for k, v in res["offsets"].items()))
+    for k, v in res["classification"].items():
+        print(f"  {k:<6}: {v['best']} (margin {v['margin_db']:.2f} dB vs {v['margin_threshold_db']:.2f}, cell SE {v['se_db']:.3f} dB, "
+              f"confidence {v['confidence']:.2f}"
+              f"{', AMBIGUOUS' if v['ambiguous'] else ''})")
+    print(f"  detected stereo link: {res['link']}" + (" (ambiguous)" if res["ambiguous"] else ""))
+    return 0
+
+
+def cmd_fit_gr_distortion(args: argparse.Namespace) -> int:
+    from . import gr_distortion_fit as gf
+    try:
+        dist = gf.load_distortion(args.distortion)
+        model = _load_model_arg(args.model)
+        ref = None
+        if not args.no_reference:
+            try:
+                ref = gf.reference_analysis(dist, model, Path(args.out) / "reference")
+            except Exception as exc:     # any render / analysis failure: do not fit without it silently
+                print(f"error: the reference render failed ({type(exc).__name__}: {exc}); fix it or "
+                      "pass --no-reference to fit without subtracting the model's own harmonics",
+                      file=sys.stderr)
+                return 2
+        res = gf.gr_distortion_fit(dist, model, method=args.method, reference=ref)
+    except (ValueError, FileNotFoundError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    jp = gf.save_gr_distortion_fit(res, args.out)
+    print(f"wrote {jp}")
+    for w in res.get("warnings", []):
+        print(f"warning: {w}")
+    print(f"  method {res['method']}, {res['n_steps']} steps, carriers {res['carriers_hz']}")
+    print(f"  fit k2 {res.get('fit_k2')}, k3 {res.get('fit_k3')}")
+    if res.get("explained") is not None:
+        print(f"  explained {res['explained']:.2f}, quadrature ratio {res['quad_ratio']:.2f}, "
+              f"steps above the floor {res['n_above_floor']}/{res['n_active_steps']}")
+    print(f"  gr_dist_enabled: {res['enabled']} ({'; '.join(res['reasons'])})")
+    return 0
+
+
 def cmd_fit_release(args: argparse.Namespace) -> int:
     from .release_shape import fit_release_shape, params_for_form
     result = json.loads(Path(args.dynamics).read_text(encoding="utf-8"))
@@ -723,6 +905,58 @@ def build_parser() -> argparse.ArgumentParser:
     dr.add_argument("--sub", default="01_main", help="probe folder inside each session folder")
     dr.add_argument("--out", required=True, help="output directory (distortion_vs_release.json / .md)")
     dr.set_defaults(func=cmd_distortion_vs_release)
+
+    mk = sub.add_parser("make-probe",
+                        help="write a Revision 8 probe (hysteresis, detector or stereo-link), levels "
+                             "planned from a reference model")
+    mk.add_argument("kind", choices=("hysteresis", "detector", "stereo-link"))
+    mk.add_argument("--model", required=True, help="reference model.json / analysis.json (static curve)")
+    mk.add_argument("--out", required=True)
+    mk.add_argument("--sr", type=int, default=48000)
+    mk.add_argument("--bit-depth", type=int, default=32, choices=(16, 24, 32))
+    mk.add_argument("--no-markers", action="store_true", help="omit the alignment clicks")
+    mk.set_defaults(func=cmd_make_probe)
+
+    ah = sub.add_parser("analyze-hysteresis",
+                        help="analyse a recording of the hysteresis probe: loop width per dwell, verdict")
+    ah.add_argument("probe")
+    ah.add_argument("recorded")
+    ah.add_argument("--out", required=True, help="output directory (hysteresis.json)")
+    ah.add_argument("--manifest", default=None, help="probe manifest (default probe.json next to the probe)")
+    ah.add_argument("--model", default=None,
+                    help="model.json: also fit h by simulating it (needs a DSP that applies hysteresis_db)")
+    ah.set_defaults(func=cmd_analyze_hysteresis)
+
+    ade = sub.add_parser("analyze-detector",
+                         help="analyse a recording of the detector probe: complex transfer per AM rate")
+    ade.add_argument("probe")
+    ade.add_argument("recorded")
+    ade.add_argument("--out", required=True, help="output directory (detector.json)")
+    ade.add_argument("--manifest", default=None, help="probe manifest (default probe.json next to the probe)")
+    ade.add_argument("--model", default=None,
+                     help="model.json: also pick the best detector type / window / release against it")
+    ade.set_defaults(func=cmd_analyze_detector)
+
+    asl = sub.add_parser("analyze-stereo-link",
+                         help="analyse a recording of the stereo link probe: detect max / mean / sum / independent")
+    asl.add_argument("probe")
+    asl.add_argument("recorded")
+    asl.add_argument("--model", required=True, help="reference model.json (static curve and detector)")
+    asl.add_argument("--out", required=True, help="output directory (stereo_link.json)")
+    asl.add_argument("--manifest", default=None, help="probe manifest (default probe.json next to the probe)")
+    asl.set_defaults(func=cmd_analyze_stereo_link)
+
+    fg = sub.add_parser("fit-gr-distortion",
+                        help="fit the gain-reduction distortion coefficients k2 / k3 from distortion.json")
+    fg.add_argument("distortion", help="distortion.json from analyze-distortion")
+    fg.add_argument("--model", required=True,
+                    help="reference model.json: its input gain and static GR enter the fit, and it is "
+                         "rendered on the probe so that its own harmonics are subtracted")
+    fg.add_argument("--no-reference", action="store_true",
+                    help="do not render the reference model (its gain ripple then counts as GR distortion)")
+    fg.add_argument("--method", default="auto", choices=("auto", "m1_in", "m2"))
+    fg.add_argument("--out", required=True, help="output directory (gr_distortion_fit.json)")
+    fg.set_defaults(func=cmd_fit_gr_distortion)
 
     fr = sub.add_parser("fit-release",
                         help="fit the release shape (exponential / linear / mixed in dB) "

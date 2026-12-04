@@ -470,3 +470,37 @@ The thresholds are provisional and are validated on LALA, UADx LA-3A, BUSTERse, 
   - a "Release behaviours" table (measured / inferred, metrics, t90 vs burst length predicted vs measured);
   - the "Release memory" note becomes "modelled" when the gate passes.
 - **App:** finalize reports progress lines, and the Results page shows the fit stage. GPU use is logged.
+
+## Revision 8 - hysteresis, gain-reduction distortion, detector response, stereo link (user, 2026-12-04)
+
+**User request:** implement hysteresis and gain-reduction (GR) distortion in the DSP; GR distortion gets a toggle in the DSP; measure the detector's frequency response; detect the stereo link type, and make the link method selectable in the DSP (the detected type is the default).
+
+**Starting point:**
+- `hysteresis_db` exists in `CompressorParams` and the analyser reports an apparent loop from the staircase, but no DSP path applies it (model.py ~1126, METHODOLOGY section 8).
+- The distortion probe (`dist_in` / `dist_out`, `distortion_probe.py`) measures GR-element harmonics (method 1 `m1_in` with a bypass take, method 2 `m2` single take), but the model has no GR-dependent distortion; only the static output stage (tanh / table / clip).
+- Stereo link: Python and `CompLensCore.h` implement max / mean (RMS of the channels) / sum / independent, and the runtime node (node_format) carries all four. `export.py`'s SNEX / header generator maps only max / mean / independent (sum becomes independent: a bug). Wizard probes are mono; the old analyser's stereo test only tells linked (max) from independent.
+- Detector: peak / RMS and the RMS window are fitted from the main probe; there is no direct frequency-response measurement (METHODOLOGY section 13 item 1).
+
+### DSP contract (Python model, C++ core, node, exports)
+- **Hysteresis** (`hysteresis_db` = h >= 0): a play (backlash) operator on the detector level in dB, per channel, after linking and before the gain computer:
+  `lvl_eff = min(max(lvl_eff, lvl_db - h/2), lvl_db + h/2)`, initialised to the first sample's level. h = 0 is bit-identical to today. It applies to every topology and release mode. Baked (not a user control).
+- **GR distortion** (new fields): `gr_dist_enabled` (bool), `gr_dist_k2` = [a, b], `gr_dist_k3` = [a, b], `gr_dist_dc_hz` (default 5.0).
+  - In the gain cell, per channel, with v = g * x (the gain-reduced signal before makeup, mix and the output stage) and G = the current GR in dB (>= 0):
+    `c2 = k2[0]*G + k2[1]*G^2`, `c3 = k3[0]*G + k3[1]*G^2`, `d = c2*v^2 + c3*v^3`; d passes through a one-pole DC blocker at `gr_dist_dc_hz`; the cell output is `v + d`.
+  - So for a sine of amplitude A at the cell: relative H2 = c2*A/2, relative H3 = c3*A^2/4 (in phase with the fundamental; the sign carries polarity).
+  - Disabled or all coefficients 0 = bit-identical to today.
+  - **Toggle:** a runtime parameter "GR Distortion" (0 off / 1 on) in the node, the SNEX / header exports and the standalone plugin. Its default is `gr_dist_enabled`. In the runtime node it is index 14, after Release Type (13); in every export profile it is appended as the last parameter (clone: 13, or after the Release selector when the model has behaviours), so no existing index moves.
+- **Stereo link selectable:** the "Stereo Link" parameter covers all four modes everywhere. Exported SNEX / header parameter values stay backward compatible: 0 max, 1 mean, 2 independent, 3 sum (appended). The runtime node keeps its own order, documented. The model's `stereo_link` is the default.
+- **Node format v4:** v3 plus `hysteresis_db` and the GR-distortion block (enabled, k2[2], k3[2], dc_hz). v1-v3 files still load; plain models encode bit-identically apart from the version field and the appended block.
+- **Parity** (tools/cpp_parity): Python vs C++ with hysteresis on, GR distortion on and off, and each stereo link on a stereo probe. GR RMS difference <= 0.05 dB; output-sample RMS difference <= -80 dB relative to the signal.
+
+### Measurement (new probes and analyses)
+- **Hysteresis probe** (`hysteresis_probe.py`): 1 kHz staircase from 10 dB below the threshold up to about 15 dB GR and back down, 2 dB steps, run twice with two dwell lengths (short and long, so release memory and true hysteresis can be told apart). About 2 min. Analysis: the settled up/down GR per step, the loop width per dwell length, and `fit_hysteresis(simulate, trace)`: h fitted by simulating the full model (with its release behaviour) over h, so a slow or memory release is not counted as hysteresis.
+- **GR distortion fit** (`gr_distortion_fit.py`): from the distortion analysis (method 1 when a bypass take exists, else method 2), fit k2 and k3 to the in-phase part of the relative H2 / H3 versus (G, A at the cell). Report the quadrature residual and the fit quality. `gr_dist_enabled` defaults to on when the fit explains the measured harmonics and they are above the noise floor; otherwise off with zero coefficients.
+- **Detector frequency response** (`detector_probe.py`): a 1 kHz carrier at a level giving about 8 dB GR, amplitude-modulated by +-1.5 dB at log-spaced rates from 0.3 Hz to 100 Hz (at least 6 cycles per rate), with settling between rates. Analysis: the demodulated GR(t), and per rate the complex transfer GR-modulation / level-modulation (dB/dB). Compared with the model simulated on the same probe; `fit_detector(simulate, trace)` refines detector type, RMS window and detector release. The model is changed only when the fit improves the transfer error by a set margin; otherwise the result is reported only.
+- **Stereo link probe** (`stereo_link_probe.py`), 2 channels: L at the reference level (about 10 dB GR) with R stepped from silent to equal (-inf, -12, -6, -3, 0 dB relative), once with the same tone (correlated) and once with a different tone (uncorrelated), then mirrored. A quiet pilot tone on the silent channel (far below threshold) measures that channel's gain. Per-channel GR comes from narrow-band demodulation at each tone. Classification: predict each channel's GR for max / mean / sum / independent from the reference model's static curve and detector; the best fit is the detected link, with per-candidate errors and a confidence margin.
+
+### Wizard integration (after the DSP and measurement parts)
+- Probe library version 3: `hysteresis`, `detector` and `stereo_link` probes.
+- Plan: `hyst` and `det` takes (optional, ticked by default) after the reference; `stereo` (optional) only for a stereo unit. The questionnaire gets `channels` (1 or 2). Plugins default from their bus layout. Hardware needs a second output / input pair on the Audio page; without it the take is not offered.
+- finalize: fit hysteresis, GR distortion (from dist_in / dist_out), the detector and the stereo link into the final model; report sections for each, with measured / not-measured labels.

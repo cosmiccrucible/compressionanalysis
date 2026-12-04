@@ -76,8 +76,15 @@ usual control sets. See `complens/profiles.py` for the canonical definitions.
 | 8 | Topology | 0/1 | 0 feed-forward, 1 feedback |
 | 9 | SC HPF | 20..2000 Hz | sidechain high-pass |
 | 10 | SC LPF | 200..20000 Hz | sidechain low-pass |
-| 11 | Stereo Link | 0/1/2 | 0 max, 1 mean, 2 independent |
+| 11 | Stereo Link | 0..3 | 0 max, 1 mean, 2 independent, 3 sum (appended, so old values keep their meaning); default = the fitted link |
 | 12 | Output Drive | 0..12 | 0 disables the saturator |
+| 13 | GR Distortion | 0/1 | gain-reduction distortion off / on; default = the model's `gr_dist_enabled` |
+
+`GR Distortion` is appended to the end of every profile (`la2a`, `fairchild`, `fet` and
+`vca` too), so existing indices do not change; in the `clone` profile it is index 13. The
+`fairchild` Stereo Mode control also covers four values (0 Linked, 1 Dual Mono, 2 Independent,
+3 Sum). In the scriptnode `CompLensComp` node the toggle is parameter 14 (see the Revision 8
+section below), because that node has Bypass (12) and Release Type (13) in front of it.
 
 If HISE does not create the parameter controls automatically, add them in the
 SNEX parameter editor in exactly this order. The `ClassId` and `struct` name
@@ -88,11 +95,53 @@ parameters, not new user controls: `releaseMode`, `releaseAuto`,
 `releaseFastMs`, `releaseSlowMs`, `releaseMemoryMs`, `releaseAutoDepth` and
 `releaseAutoCurve` are set from `model.json` and are not added to the profile
 table. A generated export from an auto-release model therefore still has the
-same 13 clone controls (or the smaller profile set); only the baked DSP state
-changes.
+same 14 clone controls (or the smaller profile set); only the baked DSP state
+changes. Hysteresis (`hysteresis_db`) is baked too and has no control.
 
 For a native wrapper, `UniversalCompressor::setParameter(int, float)` uses the
 same index order, so it can be bound directly to a HISE parameter array.
+
+### Hysteresis, GR distortion and the stereo link (Revision 8, node format version 4)
+
+- **Hysteresis**: a play (backlash) operator of width `hysteresis_db` = h (dB) on the detector
+  level in dB, per channel, after the stereo link and before the gain computer:
+  `lvl_eff = min(max(lvl_eff, lvl_db - h/2), lvl_db + h/2)`, initialised to the first
+  sample's level. It applies to every topology and release mode and is baked (no control).
+  h = 0 is the unchanged code path. Models written before Revision 8 carry a non-zero
+  `hysteresis_db` that was only the analyser's apparent staircase loop (it includes slow release
+  and memory); on load it is migrated to `apparent_hysteresis_db` (reported only, never
+  applied) and `hysteresis_db` becomes 0, so those models render as before. Only a fitted value
+  (`hysteresis_fitted: true`, written by the hysteresis fit) is applied.
+- **GR distortion**: in the gain cell with `v = g * x` (the gain-reduced signal before makeup,
+  mix and the output stage) and G the current GR in dB (>= 0): `c2 = k2[0]*G + k2[1]*G^2`,
+  `c3 = k3[0]*G + k3[1]*G^2`, `d = c2*v^2 + c3*v^3`; `d` passes a one-pole DC blocker at
+  `gr_dist_dc_hz` (default 5 Hz) and the cell output is `v + d`. For a sine of amplitude A at the
+  cell, the relative H2 is `c2*A/2` and the relative H3 is `c3*A^2/4`. A feedback detector
+  observes `v` (without `d`). The runtime parameter **GR Distortion** (0 off / 1 on, default
+  `gr_dist_enabled`) switches it; off, or all coefficients 0, leaves the output unchanged. A
+  toggle clears the DC tracker, so it leaves no offset. In `UniversalCompressor` (Python) the
+  setter is `set_gr_dist(bool)`.
+- **Stereo link values**:
+
+  | mode | SNEX / C++ headers and profiles | scriptnode node and node format |
+  | --- | --- | --- |
+  | max | 0 | 0 |
+  | mean (RMS of the channels) | 1 | 1 |
+  | independent | 2 | 3 |
+  | sum (sum of the channel levels) | 3 | 2 |
+
+  The headers keep the older 0 max, 1 mean, 2 independent and append sum as 3 (earlier
+  exports mapped sum to 2, i.e. to independent: fixed). The runtime node keeps its own
+  order 0 max, 1 mean, 2 sum, 3 independent (`node_format.STEREO_LINK`, the parameter value
+  names in `CompLensComp.h`); `export_stereo_link()` in `profiles.py` is the header order.
+- **Node format version 4** (545 floats) = version 3 + `[count (7), hysteresis_db,
+  gr_dist_enabled, k2[0], k2[1], k3[0], k3[1], dc_hz]` (`node_format.GRD_FIELDS`). The encoder
+  writes the lowest version that holds the model: 2 (no release behaviours), 3 (with
+  behaviours), 4 when `hysteresis_db > 0` or the GR distortion is used (enabled or any
+  coefficient non-zero); `encode(p, version=4)` forces it. Versions 1 to 3 still decode and
+  load. `CompLensComp.h` and `complens_loader.js` accept 335, 337, 537 and 545 floats; the node
+  parameter **GR Distortion** is index 14 (after Release Type 13) and the file's `parameters`
+  holds its default for a version 4 model.
 
 ### Release behaviours (node format version 3)
 
@@ -110,9 +159,9 @@ matches the C++ core.
 - Generated headers: `setParameter` for the selector calls `setReleaseBehaviour(index)`
   (C++ header) / the same method in the SNEX struct.
 - scriptnode node (`CompLensComp`): the selector is parameter 13, **Release Type**
-  (`Release` is already the ms knob there). The Release knob scales the release time
+  (`Release` is already the ms knob there; `GR Distortion` follows as parameter 14). The Release knob scales the release time
   constants of every behaviour by Release / (model Release); the Attack knob is scaled by
-  the block attack / model attack. `complens_loader.js` accepts versions 1 to 3 and
+  the block attack / model attack. `complens_loader.js` accepts versions 1 to 4 and
   `getReleaseBehaviours(doc)` returns the names.
 - State at a switch (no gain step is added by the switch itself): single sets the gain
   reduction and clears the hold; dual splits it as fast = g*f, slow = g*(1-f); legacy

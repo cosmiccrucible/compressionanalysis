@@ -208,9 +208,38 @@ filter, so the spread threshold is intentionally generous. This is a
 classification, not a precise peak/RMS blend measurement. A detector with a
 short RMS window can look partly peak-like on complex material.
 
-The RMS window is not directly identified. The model defaults to 10 ms for a
-peak-classified unit and 30 ms for an RMS-classified unit. If you need the exact
-window, add a dedicated amplitude-modulation sweep (see future work).
+The main probe does not identify the RMS window. The model defaults to 10 ms for a
+peak-classified unit and 30 ms for an RMS-classified unit. The detector probe
+(below) measures it.
+
+### Detector frequency response (detector probe, `detector_probe.py`)
+
+A 1 kHz carrier at the level that gives about 8 dB of gain reduction (GR), level-modulated
+by +-1.5 dB (a sine in dB, so a pure sine in the detector's log domain), at 12 log-spaced rates
+from 0.3 to 100 Hz, at least 6 whole cycles per rate and 1.5 s of unmodulated carrier between
+the rates (about 95 s with markers). A quiet sub-threshold reference tone gives the rested gain.
+Levels come from the reference model's static curve through `LevelPlanner`.
+
+The analysis demodulates the output and the input by lock-in at the carrier (a Hann kernel of two
+carrier periods, which nulls the 2 f image), GR(t) = rested gain - (output - input envelope in
+dB). Per rate, over the whole cycles after the first, a least-squares fit of sin / cos / constant /
+ramp gives the complex amplitudes of the GR modulation and of the measured level modulation; their
+ratio is the complex transfer H(f) in dB/dB (a lag has a negative phase). The lowest rates read the
+static slope (1 - 1/ratio on a linear curve); the roll-off and phase lag above are the detector and
+the gain smoothing together. A first-order fit H(f) = H0 / (1 + j 2 pi f tau) gives the time
+constant `tau_ms` and `corner_hz` as a description.
+
+`fit_detector(simulate, trace, candidates)` tells the detector type, the RMS window and the peak
+detector release apart: every candidate parameter set is simulated through the full model on the
+same probe (`simulate(params)` returns the model's GR trace, or the per-rate transfers), the
+transfer error is the rms of |H_sim - H_meas| over the rates, and the result names the best
+candidate with its improvement over the current model (`improved` = at least 20 % and 0.01 dB/dB
+lower error). The model is changed only when `improved` is true; otherwise the result is reported
+only. On synthetic renders peak and RMS are told apart and RMS windows of 10, 30 and 100 ms are
+each picked exactly; a window or release that is not in the candidate list is mapped to a
+neighbour. The attack and release smoothing of the gain computer sits in series with the detector,
+so a first-order `tau_ms` alone is not the detector window; compare simulated and measured
+transfers instead.
 
 ## 5. Attack
 
@@ -466,20 +495,78 @@ low-pass.
 
 ## 8. Hysteresis and memory
 
-The staircase runs up and down. For each input level, the analyser interpolates
-the ascending and descending GR curves and reports the largest difference as
-"apparent hysteresis". This can come from:
+The staircase of the main probe runs up and down. For each input level, the analyser interpolates
+the ascending and descending GR curves and reports the largest difference as "apparent
+hysteresis". This can come from:
 
 - true static hysteresis in the gain element;
 - slow release that has not settled between steps;
 - thermal or optical memory;
 - a program-dependent release.
 
-Because it is not possible to distinguish these from a single staircase, the
-number is a conservative indicator. The model has a `hysteresisDb` field but the
-current C++/SNEX implementation does not apply it; the measured value is
-reported for the user and for future model variants. A proper hysteresis model
-needs a dedicated slow-triangle test with much longer dwell times.
+Because it is not possible to tell these apart from a single staircase, that number is only an
+indicator. The dedicated hysteresis probe separates them.
+
+### Hysteresis probe (`hysteresis_probe.py`)
+
+A 1 kHz staircase with 2 dB steps from 10 dB below the detector threshold up to about 15 dB of GR
+and back (the top step once), run twice: once with a short dwell (0.75 s per step) and once with a
+long one (3 s), 2 s at the start level between the two. About 2 min (120 s without markers). Levels
+come from the reference model's static curve through `LevelPlanner`; the manifest carries the
+alignment markers like the other probes. The step count depends on the unit (a gentle ratio needs
+more steps), so the plan works against a 150 s budget including the markers: it widens the step to 3
+and then 4 dB, and only if that is still too long reduces the top GR (never below 4 steps up), with a
+warning for each change (`plan.warnings`, `plan.step_db`, `plan.top_gr_db`). A valid model is never
+refused; the top GR is also limited by the -4 dBFS RMS level cap of the probe.
+
+Analysis (`analyze_hysteresis`): per step the settled GR (a coherent lock-in over the last 0.25 s,
+an integer number of carrier periods) relative to the rested gain; the up and down GR per level;
+per dwell the loop width, the median over GR from 1 dB to 90 % of the top GR of the input-level
+distance between the up and the down branch at equal GR. That horizontal width is exactly the
+play-operator width h of the DSP contract (lvl_eff = min(max(lvl_eff, lvl - h/2), lvl + h/2) on the
+detector level in dB), whatever the slope of the curve. Verdict: `none` when both widths are below
+0.4 dB; `hysteresis` when the loop persists and the long / short width ratio is at least 0.6;
+`memory-only` when the ratio is below 0.6 (the loop shrinks with the dwell: a slow release that
+has not settled; for a ripple-free detector the ratio of a static loop is 1, and for a pure release
+memory about the dwell ratio or less). On synthetic renders a plain model gives `none`, an opto model and a
+1.5 s release give `memory-only`, and a play-operator unit gives `hysteresis` with the width within
+0.3 dB of h. The verdict is for display only, and the ratio test holds for a ripple-free detector: a real
+loop on top of a slow release, and a detector whose ripple blurs the loop, are decided by
+`fit_hysteresis`, which is authoritative.
+
+Presence gate (all four new analyses): at the rested steps (hysteresis), the reference segment
+(detector) or the reference segment of every tone on both channels (stereo link) the recorded tone
+must come back within 30 dB of the played level. Otherwise the result is `valid: false` (hysteresis
+verdict `invalid`, detector without rates, stereo link without a link) with the reason naming the
+missing channel and tone, and the fits refuse it. A silent take, a disconnected channel or a
+noise-only take therefore never gives a confident verdict.
+
+SNR gate (hysteresis and detector): the recorded tone (the rested steps, the reference segment) must
+be at least 10 dB above the broadband rms of the recording in the probe's silences (median over the
+lead-in and tail windows; the analyses are narrowband, so a broadband floor 10 dB down still leaves
+the tone tens of dB above the noise in its own band); otherwise `valid: false` with "too noisy to measure" and the tone and floor
+levels (`tone_db`, `floor_db`). The existing gain gate stays. A probe without a long enough silence
+skips this gate.
+
+Wiring checks (stereo link): invalid with a reason starting "wiring:" when, in the reference segment,
+the L and R gains at a tone differ by more than 12 dB (a dead, attenuated or mixed channel, also a
+dead channel fed by crosstalk of -25 dB); when in a silent-B cell B's recording holds the main tone
+less than 20 dB below A's (R duplicated from L) or B's pilot is missing; or when in an uncorrelated
+cell a channel's own tone is not at least 10 dB above the other channel's tone (L and R swapped).
+Crosstalk of -60 dB on a healthy take stays valid.
+
+`fit_hysteresis(simulate, trace)` is the authority. `simulate(h_db)` returns the per-step settled
+GR trace of the full model (with its own release behaviour) on the probe with that h
+(`settled_from_gr` makes one from a model render's GR), `trace` is the measured one. h is scanned on
+a 0.5 dB grid and refined by a golden-section search; the result has h, the error curve, the error
+at h = 0 (`error_at_zero`) and `significant` (h >= 0.3 dB and the error lower than at h = 0 by 25 % and 0.05 dB).
+Because the release memory is part of the simulation, a slow release leaves h at 0 (not
+significant), and a real loop under a slow release is still recovered (tests: h within 0.3 dB for
+h = 0.8 .. 4.5 dB and release time constants of 0.1 s and 1 s). Against the model's own play
+operator (`hysteresis_db` on `UniversalCompressor`, per sample on the detector level) h = 2 dB is
+recovered to 2.00 dB, and a plain model with a matched release gives h = 0, not significant. A model
+whose release does not match the unit's (e.g. the unit has a 1.5 s release and the model 100 ms)
+leaves a residual error at every h and is not significant either: fit the release first.
 
 ## 9. Distortion and amplifier isolation
 
@@ -513,23 +600,157 @@ If no bypass pass is available, the tool still reports the combined
 fingerprint and only applies the output-stage table when a below-threshold
 region is demonstrably clean.
 
+### Gain-reduction distortion fit (`gr_distortion_fit.py`)
+
+The distortion probe (`distortion_probe.py`) separates the harmonics of the gain-reduction element
+from the circuit: method 1 (`m1_in`, a bypass take) or method 2 (`m2`, a single take). The fit
+turns them into the gain-cell polynomial of the DSP contract. For a signal v = g x in the cell
+(g the GR gain, G the GR in dB, A the sine amplitude at the cell = input amplitude * input gain *
+10^(-G/20)):
+
+    c2 = k2[0] G + k2[1] G^2     c3 = k3[0] G + k3[1] G^2     d = c2 v^2 + c3 v^3
+    relative H2 = c2 A / 2       relative H3 = c3 A^2 / 4     (in phase with the fundamental)
+
+`gr_distortion_fit(dist, model, reference=...)` fits k2 against the real (in-phase) part of the
+phase-referenced H2 and k3 against H3 by weighted linear least squares over all steps of both
+carriers (weights 1 / sigma, sigma the per-harmonic noise of the step, never below -100 dBc).
+
+Reference subtraction. The model itself makes harmonics without any GR distortion: the gain ripple of
+the detector (large at 100 Hz) and an output stage. `reference_analysis(dist, model, workdir)` renders
+the distortion probe through the reference model (GR distortion off; a single-release model gets the
+probe's recommended attack and release) and through a bypass copy of it, analyses both like the unit,
+and the fit uses measured minus reference per step for the same method, carrier and step: only the
+excess is fitted. Without it, pooled on the real DSP the 100 Hz ripple inflated k3 by 1.5 to 4 times.
+The CLI does this whenever `--model` is given (it is required); if the reference render fails it
+exits with an error (rc 2) unless `--no-reference` is given.
+
+The reference renders carry noise. The single take (method 2) extrapolates its circuit term from the
+sub-threshold steps with weights from the measured noise; a noise-free reference weights them
+differently, so a saturating output stage (tanh, drive 2) did not cancel and a clean unit with a
+single take read as enabled (k3 = [0.231, 0.116]). `noise_sigmas` takes the unit's measured per-carrier
+floor (`noise.rss_dbfs`; white noise of sigma = rss * sqrt(n / (6 (nh - 1))) matches the estimator),
+`add_matched_noise` adds it to both renders with fixed seeds (the compressed and the bypass render get
+different seeds; the silences get the median level). The sigma of an excess value also carries the
+reference's own sigma and a relative tolerance of the reference's harmonic (2 % with a bypass take,
+10 % for the single take, whose extrapolation repeats only to about 7 %), so a large reference
+harmonic cannot leave a significant residue. Clean tanh and table output stages are off with and
+without a bypass take, pooled and per carrier; the real k2, k3 are still recovered.
+
+Carrier check. Each carrier is also fitted alone and c2, c3 are compared at G = 5 and 10 dB; if they
+differ by more than 30 % the result carries a warning and only the carriers >= 500 Hz are used
+(`carrier_fallback`, `carrier_check`). A carrier whose c value is within 2 standard errors of zero is
+skipped in the comparison, so a clean unit has nothing to disagree about and no warning. With the
+reference subtracted the carriers agree to 0.1 %.
+
+G reference. The analysis GR (`gr_db`) is relative to the mean gain of the first three (far below
+threshold) steps; the DSP's G is the absolute GR. The fit adds the model's own GR at those steps
+(`g_rested_db`: 0 for a curve that is flat 30 dB below the threshold, as hard and soft knees are; a
+curve with a pedestal gives the pedestal), so G is the absolute GR; without a model the relative
+GR is used and a warning is given. The result has the coefficients (and their
+standard errors), `enabled`, the quadrature (imaginary) residual and, per step, measured against
+predicted harmonics (amplitude and dBc).
+
+`enabled` (the default of `gr_dist_enabled`) is true only when all of these hold (steps with at
+least 1.5 dB of GR are "active"): at least 6 active steps; at least 3 active steps with an in-phase
+H2 or H3 at least 3 sigma (above the noise floor; with a bypass take sigma also includes the spread
+between `m1_in` and `m1_out`, so output-stage distortion seen through a changing gain is not
+attributed to the gain cell); the fit explains at least 0.8 of the in-phase harmonic energy
+(weighted); and the quadrature part is at most 0.5 of the in-phase part (noise alone gives about
+1). With a bypass take (method `m1_in`) the input- and output-referenced results must also agree,
+per harmonic: the ratio sqrt(sum(w sp^2) / sum(w y^2)) of their in-phase difference to the harmonic
+(an amplitude ratio, `spread_h2` / `spread_h3`) must be at most 0.25. A harmonic over it carries
+circuit distortion the reference model does not reproduce (seen through the changing gain), so the
+gain cell's share of it cannot be separated: its coefficients are set to zero (`harmonics_off`), and
+with both harmonics over it the fit is off. The check is per harmonic because a tanh output stage
+makes odd harmonics only: pooled with a strong H2 its H3 misfit is diluted. Measured: a synthetic
+input stage gives H2 0.065 / H3 0.10 (kept; a stronger input stage relative to the GR distortion can
+cross the limit and lose a harmonic, which fails safe); a synthetic unmodelled output stage H3 0.28;
+on the real DSP a tanh drive-2 unit against a reference drive of 1.9, 1.75, 1.5 or no stage gives
+H3 0.69 to 0.99 (H3 set to zero, k2 kept within 1 %), against the exact drive H3 0.02 (k3 recovered).
+With a single take (method 2), which cannot tell an input stage from an output stage, the
+sub-threshold steps are checked for circuit distortion (H2 or H3 above max(1e-4, 3 sigma of the
+noise) relative to the fundamental, on the last 3 steps at least 4 dB under threshold; a model with
+an output stage counts as having it); when present, `enabled` is false with "single take with
+output-stage distortion: record a bypass take" and `circuit_distortion` reports the finding. The
+wizard always records the bypass take (`dist_out`). Otherwise (not enabled) the proposed fields are
+zero and the unit is reported as having none, with the reasons. Tests on synthetic units: k2 and k3
+recovered within 10 % with a bypass take (clean circuit or an input stage) and with a single take on
+a clean circuit or a mild input stage (below the circuit-distortion floor; H3 within 20 % of the
+peak); an unmodelled output stage with a bypass take keeps H2 only; clean units, noise-only takes, a
+quadrature-phase distortion and a single take on a circuit with an output stage stay off. Tests on
+the real DSP (`gr_dist_*` on `UniversalCompressor`, k2 = [0.004, 0.0003], k3 = [0.03, -0.0005]): the
+pooled default with the reference subtracted gives k2 = [0.004, 0.0003] and k3 = [0.02998, -0.0005]
+with and without a bypass take, and a soft-knee model is recovered too; a clean model is off at
+100 Hz, at 1 kHz and pooled.
+
+Limits. The two coefficients per harmonic are strongly correlated (G and G^2); when the circuit
+reference is imperfect the quadratic coefficient moves most, and the fitted curves, not the
+individual coefficients, are what is accurate; with a real-DSP tanh output stage and an exact
+reference the coefficients are recovered within 3 %. Method 2 extrapolates the circuit term from the
+sub-threshold steps in input level, so an output-stage term (which falls with the gain) can leave an
+apparent GR distortion; a single take on a distorting circuit is therefore refused (see above). The
+spread limit is a heuristic tuned on tanh and synthetic stages (a drive misfit of 1.5 % already
+gives H3 0.39 and trips it): a smaller misfit may stay under it and bias k3, so the model's output stage should be fitted before GR
+distortion is.
+
 ## 10. Stereo linking
 
-Two tests use a loud left channel and a quiet right channel (and the reverse),
-first with a common tone and then with uncorrelated noise. Per-channel gain
-reduction is computed from RMS. If both channels receive nearly the same GR, the
-detector is linked. If the quiet channel is compressed much less, the detectors
-are independent.
+Old analyser test: a loud left channel and a quiet right channel (and the reverse), first with a
+common tone and then with uncorrelated noise; per-channel GR from RMS tells a linked detector from
+independent detectors, and it cannot tell max from mean from sum.
 
-The model supports:
+The model supports four links, which act on the per-channel detector values:
 
-- `max` (default linked behaviour),
-- `mean` (RMS-linked),
+- `max` (the louder channel),
+- `mean` (RMS of the channel values, sqrt((dL^2 + dR^2) / 2)),
+- `sum` (dL + dR),
 - `independent`.
 
-It cannot distinguish a max link from a sum link from a single asymmetric test;
-both produce equal GR on both channels. The report chooses `max` for a linked
-result and documents the ambiguity.
+### Stereo link probe (`stereo_link_probe.py`)
+
+Two channels. Channel A (L, then R mirrored) plays a 1 kHz tone at the reference level (about 10 dB
+of GR, planned from the reference model's static curve); channel B is stepped relative to it:
+silent (-inf), -12, -6, -3 and 0 dB, 5 s per step. The sweep is run correlated (the same tone in
+phase on both channels) and uncorrelated (B carries 1.25 kHz), then mirrored, with 6 s of silence
+between the four sweeps (about 130 s with markers). While B is silent a pilot tone (2.5 kHz, 40 dB
+below the reference level) plays on it and measures its gain; a reference segment at the start
+(every tone on both channels, 40 dB below the reference level) gives each channel's rested gain per
+tone.
+
+Analysis (`analyze_stereo_link`): per cell and channel, the gain at the channel's own tone by
+narrow-band demodulation over the last second, minus the rested gain of that tone, is the
+channel's GR. For each candidate link the per-channel GR is predicted by rendering the reference
+model with that `stereo_link` through `UniversalCompressor` on the probe itself (`simulate_links`:
+four renders, so topology, sidechain filters, detector and release are all included, as in
+`fit_detector`) and averaging its GR over the same window. Each candidate then gets one free offset:
+the mean of predicted minus measured GR is removed before the rms, so that a reference that is
+slightly off in threshold, ratio or detector (a roughly constant GR error) does not decide, and the
+link is told by the pattern of GR over the cells. The offsets are reported (`offsets`, in dB). The
+best offset-free rms error is the detected link, `margin_db` is the second best error minus the best
+and `confidence` = 1 - best / second. The result is `ambiguous` when the margin is below
+max(0.5 dB, 3 x the pooled cell SE): the SE of a cell's GR is the scatter of 4 sub-windows of its
+analysis window over sqrt(4), pooled (rms) over cells and channels; `margin_db`, `se_db` and
+`margin_threshold_db` are reported. The classification is given for all cells and for the
+correlated and the uncorrelated cells alone (the silent-B cells belong to both), and
+`correlation_effect_db` reports how much the measured GR changes between a correlated and an
+uncorrelated cell at the same level (about 0 for a link on detector values, large for a unit that
+sums audio before its detector, which the model does not describe).
+
+Synthetic renders through the model with each link are classified correctly, correlated and
+uncorrelated, with offset-free margins of 0.8 dB (max, mean and sum are the closest: after the offset
+is removed they differ only by the pattern over the unequal cells) and 3.3 dB (independent). Tests
+with the reference threshold +-2 dB, ratio 3 for a 4:1 unit and an RMS 30 ms unit against a peak
+reference all give the right link with margins of 0.56 to 3 dB. The hard cases are a feedback unit and
+a feedforward reference of it: a feedback unit with a feedback reference is right but its margin
+(0.46 dB) is below the 0.5 dB limit, so it is flagged `ambiguous`, and with a feedforward reference
+the sum unit is read as `mean` with a margin of 0.39 dB, flagged `ambiguous` as well (a 0.2 dB floor
+would have let it through as a confident wrong answer, so the floor is 0.5 dB). Across the perturbed
+cases (reference threshold +-2 dB, ratio 3 and 6, RMS / peak detector mismatch both ways, a 1.5 s
+release against 50 ms, soft knee, sidechain high-pass, feedback unit with feedback and with
+feedforward reference) every wrong answer is flagged; correct answers with margins of 0.11 to 0.49 dB
+are flagged too. The cell SE of noise-free simulations is below 0.02 dB, so the 0.5 dB floor decides;
+a noisy recording (-45 dBFS white noise) has a cell SE of 0.2 dB and a threshold of 0.64 dB. The pilot's own detector contribution is ignored (it is in the
+simulation, 40 dB below the reference level).
 
 ## 11. Model and validation
 
@@ -595,9 +816,11 @@ switch in each position and compare the fitted knee width and curve.
 The current implementation covers the requested feature set at a useful level.
 The next improvements, in order of value, are:
 
-1. **AM sweep detector response.** A small amplitude modulation on a carrier,
-   swept in frequency, gives the detector's complex frequency response and the
-   RMS window directly.
+1. **AM sweep detector response.** Done in Revision 8: the detector probe
+   (section 4) measures the complex transfer GR modulation / level modulation
+   over 0.3 .. 100 Hz and `fit_detector` picks the detector type, RMS window and
+   peak release against it. Still open: running it on hardware and deciding the
+   acceptance margin on real units (the margin is 20 % provisional).
 2. **Bypass and neutral captures.** Separate fixed audio-path EQ and amplifier
    distortion from the gain cell.
 3. **Lookahead detection.** Measure GR before the input onset and report a

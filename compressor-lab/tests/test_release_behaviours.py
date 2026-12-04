@@ -345,7 +345,7 @@ class SwitchTests(unittest.TestCase):
 
 class NodeFormatV3Tests(unittest.TestCase):
     def test_layout_constants(self):
-        self.assertEqual(nf.VERSION, 3)
+        self.assertEqual(nf.VERSION, 4)   # Revision 8; v3 stays readable (NodeFormatV3 below)
         self.assertEqual(nf.LENGTH_V2, 337)
         self.assertEqual(nf.BLOCK_SIZE, len(nf.BLOCK_FIELDS))
         self.assertEqual(nf.LENGTH_V3, nf.LENGTH_V2 + 2 + 3 * nf.BLOCK_SIZE)
@@ -481,7 +481,7 @@ class NodeFormatV3Tests(unittest.TestCase):
         expect = [norm(f) for f in nf.BLOCK_FIELDS[:nf.BLOCK_FIELDS.index("tau_count") + 1]]
         self.assertEqual([x.replace("ms", "ms") for x in first], expect)
         for const, value in (("kMaxBehaviours", nf.MAX_BEHAVIOURS), ("kMaxOptoBranches", nf.MAX_OPTO_BRANCHES),
-                             ("kVersion2", 2), ("kVersion", 3)):
+                             ("kVersion2", 2), ("kVersion3", 3), ("kVersion", 4)):
             mm = re.search(rf"constexpr int {const} = (\d+);", text)
             self.assertIsNotNone(mm, const)
             self.assertEqual(int(mm.group(1)), value, const)
@@ -501,16 +501,19 @@ class NodeFormatV3Tests(unittest.TestCase):
 # exports
 # ---------------------------------------------------------------------------
 
-OLD_HASHES = {   # sha256 of the pre-Revision-7 generate_cpp_header / snex / xml output
-    "single": ("fcb00bd39c86884f036f61ad11ab87b9e9ca7e59ac44b1626f5c330beed70ff5",
-               "30e6300633650feb2af808b98e45f52ca02f953774c2510d665b4e5bdabf33fd",
-               "24fc8d09948223b14121cb078733e3e0df4dd0e67bd53a2714b66f78c45483cf"),
-    "dual": ("a204d1b767eaca937edb829487d78c39e886ca19fb908b9d4e27d949fcfc8056",
-             "b46f1b57325d41a31d80289ab3523b0957079cde2129121b133e245a02d1bae3",
-             "363e9df6ebade2576f4125e0dec2b1be929dc047ada61f14c1054b500b01cecf"),
-    "auto": ("33d4381e031cf1f9e60188b62dc85c7101cd7aaf62f1eaa93881c1246672bd6e",
-             "5845970048201857a0e96e58d83bc7d98457c0dc4f700ac3eae98ac81cb2a6ab",
-             "363e9df6ebade2576f4125e0dec2b1be929dc047ada61f14c1054b500b01cecf"),
+OLD_HASHES = {   # sha256 of the generate_cpp_header / snex / xml output of plain models as of Revision 8
+    # (pre-Revision-7 text plus the Revision 8 additions: GR Distortion parameter, four-way link,
+    # hysteresis / GR distortion code). The audio of these plain models is bit-identical to the
+    # pre-Revision-8 headers (checked by compiling both and comparing output and GR).
+    "single": ("37824dcf4b05011ac373d1236a4d05d1f56378a97a64e16f67365fea8ce9fc3c",
+              "efb5ccef2e6050c586948f436198fc4bbf7499fd46a0d3cab758a43a6e3cc365",
+              "8d3970fd3022de488ab1880309c654db3b1212fd4986c83405e9caf906e79297"),
+    "dual": ("6f367b98b00c9ae9960d46c748c34a57b165df2d0b969c7a835be84459f56793",
+            "dbfe946be0d587dbe95371e1d46bd0c2a9d90dc431df32a0a43b41c4c11fe5e7",
+            "27493870d2861c668886453af039378cdda9964ea8c7ab252cd0a82cce461079"),
+    "auto": ("a79602afb1ce7d305fafa3ad5ac7f29c632d7bf69b18f9499e0eaabd87ef0999",
+            "67a906164f7a2dea426c791849a3967e4329b6ca0be9d5347620cdfd78c2a7e6",
+            "27493870d2861c668886453af039378cdda9964ea8c7ab252cd0a82cce461079"),
 }
 OLD_MODELS = {
     "single": CompressorParams(threshold_db=-24.0, ratio=3.0, knee_db=4.0, attack_ms=6.0, release_ms=150.0,
@@ -565,7 +568,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual([x.id for x in specs][:5], ["Threshold", "Ratio", "Knee", "Attack", "Release"])
         # a profile without a Release control gets it appended
         la = release_profile("la2a", m)
-        self.assertEqual(la[-1].id, "Release")
+        self.assertEqual([x.id for x in la][-2:], ["Release", "GR Distortion"])   # Release keeps its HEAD index
         # one behaviour: the profile is unchanged (Release stays the time in ms)
         one = release_profile("clone", model({"fixed": BLOCKS["single"]}))
         self.assertEqual([x for x in one if x.id == "Release"][0].field, "release_ms")

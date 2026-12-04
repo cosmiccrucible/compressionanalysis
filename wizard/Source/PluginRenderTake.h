@@ -21,9 +21,14 @@ public:
 
     ~PluginRenderTake() { release(); }
 
-    // Channel 0 of a WAV becomes the signal. Returns false + error.
+    // 1 (default): channel 0 of the WAV is the signal and one channel is recorded. 2 (the stereo
+    // link take): channels 0 and 1 are played and recorded; the plugin must give a stereo main bus.
+    void setChannels (int n) noexcept { channels = n >= 2 ? 2 : 1; }
+    int getChannels() const noexcept  { return channels; }
+
+    // The first setChannels() channels of a WAV become the signal. Returns false + error.
     bool loadWav (const juce::File& wav, juce::String& error);
-    void setSignal (std::vector<float> samples, double sampleRate);
+    void setSignal (std::vector<float> samples, double sampleRate, std::vector<float> samples2 = {});
 
     // Prepares the plugin (HostedPlugin::prepare negotiates mono, else stereo with the mono
     // signal on both inputs), allocates the record buffer (signal + tail) and starts.
@@ -45,9 +50,9 @@ public:
     int getInputChannelsUsed() const noexcept    { return inputsUsed; }
     int getReportedLatency() const noexcept      { return reportedLatency; }
     juce::String getErrorText() const            { return errorText; }
-    const std::vector<float>& getRecording() const noexcept { return recording; }
+    const std::vector<float>& getRecording() const noexcept { return recording; }   // channel 0
 
-    // Write the 32-bit float mono WAV to <wav>.tmp, then replaceFileIn. On a failed
+    // Write the 32-bit float WAV (mono, or 2 channels for the stereo take) to <wav>.tmp, then replaceFileIn. On a failed
     // write the tmp is deleted and the old file stays; on a failed replace the tmp
     // is KEPT. 'message' says what happened.
     bool saveTo (const juce::File& wav, juce::String& message) const;
@@ -57,7 +62,8 @@ private:
 
     wizard::HostedPlugin* proc = nullptr;
     bool prepared = false;
-    std::vector<float> signal, recording;
+    std::vector<float> signal, recording, signal2, recording2;   // *2: right channel (channels == 2)
+    int channels = 1;
     double rate = 0.0;
     int outCh = 0, inputsUsed = 1, reportedLatency = 0;
     juce::AudioBuffer<float> buffer;

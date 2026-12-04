@@ -89,7 +89,7 @@ namespace
             if (exists && library.load (dir, err) && library.hasAll (ProbeLibrary::phase1Ids()))
             {
                 stage ("probe library found: " + dir.getFullPathName());
-                makePlan();
+                loadPlugin();
                 return;
             }
             print ("preparing the probe library in " + dir.getFullPathName());
@@ -100,7 +100,7 @@ namespace
                          if (code != 0 || ! library.load (dir, e) || ! library.hasAll (ProbeLibrary::phase1Ids()))
                              return fail ("probe-library failed (exit " + juce::String (code) + ") " + e);
                          stage ("probe library generated");
-                         makePlan();
+                         loadPlugin();
                      });
         }
 
@@ -112,7 +112,7 @@ namespace
                      {
                          if (code != 0)
                              return fail ("plan failed (exit " + juce::String (code) + ")");
-                         loadPlugin();
+                         startSession();
                      });
         }
 
@@ -136,6 +136,26 @@ namespace
             print ("parameters: " + names.joinIntoString (" | "));
             project.set ("roles", rolesToVar (roles, plugin->getParameters()));
 
+            // As in the app: Channels follows the plugin's bus layout unless the questionnaire set it, and the
+            // stereo link take is offered when the plugin has a stereo main bus.
+            const bool stereoBus = plugin->getDefaultNumInputs() >= 2 && plugin->getDefaultNumOutputs() >= 2;
+            auto q = project.questionnaire();
+            if (! (bool) q["channels_set"])
+            {
+                setProp (q, "channels", stereoBus ? 2 : 1);
+                project.setQuestionnaire (q);
+            }
+            project.set ("stereo_io", stereoBus);
+            print ("channels " + juce::String ((int) project.questionnaire()["channels"]) + ", stereo_io "
+                   + juce::String (stereoBus ? "true" : "false") + " (plugin main bus "
+                   + juce::String (plugin->getDefaultNumInputs()) + " in / " + juce::String (plugin->getDefaultNumOutputs()) + " out)");
+            project.save();
+            makePlan();
+        }
+
+        void startSession()
+        {
+            juce::String err;
             runner.setPlugin (plugin.get(), kRate, print, false);
             auto& d = session.deps;
             d.project = &project;
@@ -266,11 +286,51 @@ namespace
             print ("  default behaviour: " + rb["default"].toString() + ", fit device " + rb["device"].toString()
                    + ", fit time " + num (rb["fit_seconds"]) + " s, budget " + num (rb["fit_budget_s"]) + " s/variant");
             print ("  progress lines seen: " + juce::String (progressLines) + ", last: " + lastProgress);
+            printRevision8 (sv);
             print (juce::String (nBeh == 3 ? "PASS  " : "FAIL  ") + "summary.json has the three release behaviours");
             print (juce::String (progressLines > 0 ? "PASS  " : "FAIL  ") + "finalize reported PROGRESS lines");
             const bool ok = summary && allOk && nBeh == 3 && progressLines > 0;
             print (ok ? "SESSION SELFTEST PASSED" : "SESSION SELFTEST FAILED");
             finish (ok ? 0 : 1);
+        }
+
+        // Revision 8 sections of summary.json: detector response, hysteresis, GR distortion, stereo link.
+        void printRevision8 (const juce::var& sv)
+        {
+            auto num = [] (const juce::var& v, int dp = 3) { return v.isDouble() || v.isInt() ? juce::String ((double) v, dp) : juce::String ("-"); };
+            auto list = [] (const juce::var& v)
+            {
+                juce::StringArray s;
+                if (auto* a = v.getArray())
+                    for (auto& e : *a)
+                        s.add (e.isDouble() ? juce::String ((double) e, 5) : e.toString());
+                return s.isEmpty() ? juce::String ("-") : "[" + s.joinIntoString (", ") + "]";
+            };
+            print ("");
+            print ("Revision 8 measurements (summary.json):");
+            const auto det = sv["detector"];
+            print ("  detector response : " + ((bool) det["measured"]
+                   ? "measured, error " + num (det["error_current"], 4) + " -> " + num (det["error_best"], 4)
+                     + ", improved " + det["improved"].toString() + ", applied " + juce::JSON::toString (det["applied"], true)
+                   : "not measured. " + det["note"].toString()));
+            const auto hy = sv["hysteresis"];
+            print ("  hysteresis        : " + ((bool) hy["measured"]
+                   ? "measured, verdict " + hy["verdict"].toString() + ", fitted h " + num (hy["h_db"], 2) + " dB (error "
+                     + num (hy["error_db"], 3) + " vs " + num (hy["error_at_zero_db"], 3) + " at 0), significant "
+                     + hy["significant"].toString() + ", applied " + hy["applied"].toString()
+                     + ", apparent loop " + num (hy["apparent_db"], 2) + " dB"
+                   : "not measured. " + hy["note"].toString()));
+            const auto gd = sv["gr_distortion"];
+            print ("  GR distortion     : " + ((bool) gd["measured"]
+                   ? "measured, enabled " + gd["enabled"].toString() + ", k2 " + list (gd["k2"])
+                     + ", k3 " + list (gd["k3"]) + ", explained " + num (gd["explained"], 3)
+                     + ", bypass " + gd["bypass_used"].toString() + ". " + gd["note"].toString()
+                   : "not measured. " + gd["note"].toString()));
+            const auto sl = sv["stereo_link"];
+            print ("  stereo link       : " + ((bool) sl["measured"]
+                   ? "measured, detected " + sl["detected"].toString() + ", ambiguous " + sl["ambiguous"].toString()
+                     + ", applied " + (sl["applied"].isVoid() ? juce::String ("(default kept)") : sl["applied"].toString()) + ", margin " + num (sl["margin_db"], 2) + " dB. " + sl["note"].toString()
+                   : "not measured. " + sl["note"].toString()));
         }
 
         void finish (int code)

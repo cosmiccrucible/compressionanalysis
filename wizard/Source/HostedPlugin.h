@@ -46,6 +46,9 @@ public:
     // (the caller then feeds the same signal to both inputs). Returns false with err set
     // on failure and leaves the plugin inactive. After success getPreparedInputs/Outputs
     // give the negotiated counts.
+    // For the stereo link take: ask prepare() to negotiate a stereo main bus first (VST3). CLAP
+    // follows its port layout, so the default does nothing. Takes effect on the next prepare().
+    virtual void setPreferStereo (bool) {}
     virtual bool prepare (double sampleRate, int maxBlockSize, juce::String& err) = 0;
     virtual int getPreparedInputs() const = 0;
     virtual int getPreparedOutputs() const = 0;

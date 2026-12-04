@@ -17,22 +17,32 @@ bool PluginRenderTake::loadWav (const juce::File& wav, juce::String& error)
         error = "WAV is empty: " + wav.getFullPathName();
         return false;
     }
-    juce::AudioBuffer<float> buf (1, n);
-    if (! reader->read (&buf, 0, n, 0, true, false))
+    const int want = channels >= 2 && reader->numChannels >= 2 ? 2 : 1;
+    if (channels >= 2 && want < 2)
+    {
+        error = "The stereo take needs a 2-channel probe but " + wav.getFileName() + " has one channel.";
+        return false;
+    }
+    juce::AudioBuffer<float> buf (want, n);
+    if (! reader->read (&buf, 0, n, 0, true, want > 1))
     {
         error = "Failed reading WAV: " + wav.getFullPathName();
         return false;
     }
     std::vector<float> s ((size_t) n);
     std::copy (buf.getReadPointer (0), buf.getReadPointer (0) + n, s.begin());
-    setSignal (std::move (s), reader->sampleRate);
+    std::vector<float> s2;
+    if (want == 2)
+        s2.assign (buf.getReadPointer (1), buf.getReadPointer (1) + n);
+    setSignal (std::move (s), reader->sampleRate, std::move (s2));
     return true;
 }
 
-void PluginRenderTake::setSignal (std::vector<float> samples, double sampleRate)
+void PluginRenderTake::setSignal (std::vector<float> samples, double sampleRate, std::vector<float> samples2)
 {
     release();
     signal = std::move (samples);
+    signal2 = std::move (samples2);
     rate = sampleRate;
     state.store (State::Idle);
 }
@@ -51,6 +61,12 @@ bool PluginRenderTake::prepare (wizard::HostedPlugin& p, double tailSeconds, int
     errorText.clear();
     cancelFlag.store (false);
 
+    if (channels >= 2 && signal2.size() != signal.size())
+    {
+        error = "The stereo take needs a 2-channel signal.";
+        return false;
+    }
+    p.setPreferStereo (channels >= 2);
     if (! p.prepare (rate, kBlock, error))
         return false;
     const int totalIn = p.getPreparedInputs();
@@ -62,6 +78,13 @@ bool PluginRenderTake::prepare (wizard::HostedPlugin& p, double tailSeconds, int
                 + juce::String (outCh) + ".";
         return false;
     }
+    if (channels >= 2 && (p.getPreparedInputs() < 2 || totalOut < 2))
+    {
+        p.release();
+        error = "The stereo link take needs a plugin with a stereo main bus; this one gave "
+                + juce::String (p.getPreparedInputs()) + " input / " + juce::String (totalOut) + " output channel(s).";
+        return false;
+    }
     inputsUsed = juce::jmax (0, totalIn);
 
     proc = &p;
@@ -71,6 +94,7 @@ bool PluginRenderTake::prepare (wizard::HostedPlugin& p, double tailSeconds, int
 
     const auto tail = (size_t) juce::jmax (0.0, tailSeconds * rate);
     recording.assign (signal.size() + tail, 0.0f);
+    recording2.assign (channels >= 2 ? recording.size() : 0, 0.0f);
     position.store (0);
     peakMax.store (0.0f);
     nonFinite.store (0);
@@ -111,25 +135,29 @@ void PluginRenderTake::processChunk (int maxBlocks, double maxMs)
                 const auto idx = pos + i;
                 const float v = idx < sigLen ? signal[(size_t) idx] : 0.0f;
                 for (int c = 0; c < inputsUsed; ++c)
-                    buffer.setSample (c, i, v);
+                    buffer.setSample (c, i, c == 1 && channels >= 2 ? (idx < sigLen ? signal2[(size_t) idx] : 0.0f) : v);
             }
             proc->process (buffer);
 
-            const float* o = buffer.getReadPointer (outCh);
             float pk = peakMax.load();
-            for (int i = 0; i < kBlock; ++i)
+            for (int rc = 0; rc < channels; ++rc)
             {
-                const auto idx = pos + i;
-                if (idx >= total)
-                    break;
-                float v = o[i];
-                if (! std::isfinite (v))
+                const float* o = buffer.getReadPointer (rc == 0 ? outCh : 1);
+                auto& rec = rc == 0 ? recording : recording2;
+                for (int i = 0; i < kBlock; ++i)
                 {
-                    nonFinite.fetch_add (1);
-                    v = 0.0f;
+                    const auto idx = pos + i;
+                    if (idx >= total)
+                        break;
+                    float v = o[i];
+                    if (! std::isfinite (v))
+                    {
+                        nonFinite.fetch_add (1);
+                        v = 0.0f;
+                    }
+                    rec[(size_t) idx] = v;
+                    pk = juce::jmax (pk, std::abs (v));
                 }
-                recording[(size_t) idx] = v;
-                pk = juce::jmax (pk, std::abs (v));
             }
             peakMax.store (pk);
             pos = juce::jmin (pos + kBlock, total);
@@ -165,15 +193,15 @@ bool PluginRenderTake::writeWav (const juce::File& wav, juce::String& error) con
         return false;
     }
     juce::WavAudioFormat fmt;
-    std::unique_ptr<juce::AudioFormatWriter> writer (fmt.createWriterFor (stream.get(), rate, 1, 32, {}, 0));
+    std::unique_ptr<juce::AudioFormatWriter> writer (fmt.createWriterFor (stream.get(), rate, (unsigned int) channels, 32, {}, 0));
     if (writer == nullptr)
     {
         error = "Cannot create WAV writer";
         return false;
     }
     stream.release();   // owned by writer
-    const float* ch[1] = { recording.data() };
-    if (! writer->writeFromFloatArrays (ch, 1, (int) recording.size()))
+    const float* ch[2] = { recording.data(), channels >= 2 ? recording2.data() : nullptr };
+    if (! writer->writeFromFloatArrays (ch, channels, (int) recording.size()))
     {
         error = "Write failed: " + wav.getFullPathName();
         return false;

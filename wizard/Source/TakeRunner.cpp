@@ -14,6 +14,7 @@ bool PluginRenderRunner::begin (const juce::File& playWav, const juce::File& rec
         error = "No plugin is loaded. Choose one on the Source page.";
         return false;
     }
+    render.setChannels (channels);
     if (! render.loadWav (playWav, error))
         return false;
     if (std::abs ((double) sampleRate - render.getSampleRate()) > 0.5)
@@ -27,7 +28,7 @@ bool PluginRenderRunner::begin (const juce::File& playWav, const juce::File& rec
         return false;
     if (log)
         log ("Plugin render: " + plugin->getEntry().name + ", " + juce::String (render.getInputChannelsUsed())
-             + " input channel(s) fed, reported latency " + juce::String (render.getReportedLatency())
+             + " input channel(s) fed, " + juce::String (channels) + " recorded, reported latency " + juce::String (render.getReportedLatency())
              + " samples (not compensated), " + juce::String (sampleRate) + " Hz, " + playWav.getFileName());
     paramBefore = wizard::parameterValues (*plugin);
     outFile = recordWav;

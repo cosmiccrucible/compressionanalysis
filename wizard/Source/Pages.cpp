@@ -113,6 +113,8 @@ bool AppContext::loadPlugin (const wizard::PluginEntry& entry, const juce::Strin
     if (roles.index.empty())
         roles = wizard::guessRoles (params);
     saveRoles();
+    if (! restoreRoles)
+        applyChannelDefault();
     savePluginStateDeferred();
     log ("Plugin loaded: " + plugin->getEntry().name + " [" + plugin->getEntry().format + "], "
          + juce::String ((int) params.size()) + " parameters");
@@ -256,9 +258,39 @@ bool AppContext::loopOk()
     return session.loopResultValid (why);
 }
 
+// True when the stereo link take can be recorded: hardware with a second output and input channel chosen
+// on the Audio page, or a plugin whose main bus is stereo (in and out).
+bool AppContext::stereoIo() const
+{
+    if (! project.isOpen())
+        return false;
+    if (project.usePlugin())
+        return plugin != nullptr && plugin->getDefaultNumInputs() >= 2 && plugin->getDefaultNumOutputs() >= 2;
+    return outChannel2 >= 0 && inChannel2 >= 0;
+}
+
+// Plugins: the Channels field of a new project follows the plugin's bus layout until the user sets it.
+void AppContext::applyChannelDefault()
+{
+    if (! project.isOpen() || ! project.usePlugin() || plugin == nullptr)
+        return;
+    auto q = project.questionnaire();
+    if ((bool) q["channels_set"])
+        return;
+    const int n = plugin->getDefaultNumInputs() >= 2 && plugin->getDefaultNumOutputs() >= 2 ? 2 : 1;
+    if ((int) q["channels"] == n)
+        return;
+    wizard::setProp (q, "channels", n);
+    project.setQuestionnaire (q);
+}
+
 juce::String AppContext::questionnaireSig() const
 {
-    return juce::String (juce::JSON::toString (project.questionnaire(), true).hashCode64()) + "@" + juce::String (currentRate());
+    // "+s" only for a stereo unit: the stereo IO changes its plan (the stereo link take), not a mono unit's
+    const auto c = project.questionnaire()["channels"];
+    const bool stereoUnit = c.isString() ? (c.toString() == "stereo" || c.toString() == "2") : (int) c == 2;
+    return juce::String (juce::JSON::toString (project.questionnaire(), true).hashCode64()) + "@" + juce::String (currentRate())
+           + (stereoUnit && stereoIo() ? "+s" : "");
 }
 
 bool AppContext::planUpToDate() const
@@ -282,6 +314,7 @@ void AppContext::runPlan (std::function<void (bool, const juce::String&)> done)
             return;
         }
         syncSession (nullptr);
+        project.set ("stereo_io", stereoIo());   // read by the engine's plan command (project.json)
         project.save();
         project.planFile().deleteFile();
         fg.push ({ "plan", "--questionnaire", project.projectFile().getFullPathName(), "--library",
@@ -385,6 +418,7 @@ bool TakePanel::begin (const juce::File& playWav, const juce::File& recordWav, d
     }
     if (ctx.usePlugin())
     {
+        pluginRunner.setChannels (channels);
         pluginRunner.setPlugin (ctx.plugin.get(), ctx.currentRate(), ctx.logFn, false);   // plugin_state.json: written by the session on success
         auto cb = std::move (done);
         const bool ok = pluginRunner.begin (playWav, recordWav, tailSeconds,
@@ -412,6 +446,7 @@ bool TakePanel::begin (const juce::File& playWav, const juce::File& recordWav, d
         error = "No audio device is open. Choose one on the Audio page.";
         return false;
     }
+    take.setChannels (channels);
     if (! take.loadWav (playWav, error))
         return false;
 
@@ -443,7 +478,19 @@ bool TakePanel::begin (const juce::File& playWav, const juce::File& recordWav, d
         return false;
     }
 
-    take.prepare (outIdx, inIdx, tailSeconds);
+    int outIdx2 = -1, inIdx2 = -1;
+    if (channels >= 2)
+    {
+        outIdx2 = activeIndex (dev->getActiveOutputChannels(), ctx.outChannel2);
+        inIdx2 = activeIndex (dev->getActiveInputChannels(), ctx.inChannel2);
+        if (outIdx2 < 0 || inIdx2 < 0)
+        {
+            error = "The stereo take needs a second output / input channel. Choose them on the Audio page "
+                    "(second pair), or untick the stereo link take.";
+            return false;
+        }
+    }
+    take.prepare (outIdx, inIdx, tailSeconds, outIdx2, inIdx2);
     outFile = recordWav;
     onDone = std::move (done);
     xrunBase = juce::jmax (0, dev->getXRunCount());

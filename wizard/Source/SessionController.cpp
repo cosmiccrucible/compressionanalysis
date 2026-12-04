@@ -728,6 +728,16 @@ bool SessionController::loadSessionLibs (juce::String& err)
             sessionLibs.clear();
             return false;
         }
+        // A generation made before Revision 8 has no hysteresis / detector / stereo link probes: make a new one.
+        for (auto& t : thePlan.takes)
+            if (t.phase >= 2 && isActive (t) && modeSlug (t.mode) == slug
+                && (t.probe == "hysteresis" || t.probe == "detector" || t.probe == "stereo_link")
+                && lib.find (t.probe) == nullptr)
+            {
+                err = "the phase-2 probes lack '" + t.probe + "' (made before this plan)";
+                sessionLibs.clear();
+                return false;
+            }
         sessionLibs[slug] = std::move (lib);
     }
     return true;
@@ -1130,6 +1140,7 @@ void SessionController::calibrate (const PlanTake& t, std::function<void (CalibR
     const int ep = epochOf (t.id);
     const auto id = t.id;
     juce::String err;
+    deps.runner->setChannels (1);   // the calibration probe is mono; the stereo take is calibrated on its L channel
     const bool started = deps.runner->begin (cpCopy.wav, rec, 1.0,
         [this, flag, cb, cpCopy, rec, json, ep, id] (TakeRunner::Result r, int, const juce::String& msg)
         {
@@ -1235,6 +1246,7 @@ void SessionController::recordTake (const PlanTake& t, const CalibResult& calib,
     const auto taskCopy = t;
     const auto achievedCopy = achieved;
     const int ep = epochOf (t.id);
+    deps.runner->setChannels (t.probe == "stereo_link" ? 2 : 1);   // the stereo link take is the only 2-channel one
     const bool started = deps.runner->begin (probe.wav, rec, 2.0,
         [this, flag, taskCopy, probe, achievedCopy, calib, overridden, t0, done, ep] (TakeRunner::Result r, int xruns, const juce::String& msg)
         {
@@ -1385,6 +1397,7 @@ void SessionController::runLoopTest (DoneFn done)
         applyNeutralState();
         juce::String err;
         const auto rec = dir.getChildFile ("recorded.wav");
+        deps.runner->setChannels (1);
         const bool started = deps.runner->begin (wav, rec, 1.0,
             [this, flag, wav, man, rec, done] (TakeRunner::Result r, int xruns, const juce::String& msg)
             {
