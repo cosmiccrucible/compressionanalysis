@@ -286,10 +286,11 @@ private:
                 lAttack { {}, "Attack control: none / positions (ms) / continuous (min, max ms)" }, lRatio { {}, "Ratio control: none / positions / continuous (min, max)" },
                 lModes { {}, "Modes (comma separated, empty = none)" },
                 lRef { {}, "Reference setting (blank = the unit has no such control)" }, lRefA { {}, "attack ms" }, lRefR { {}, "release (s or auto)" }, lRefRatio { {}, "ratio" },
-                lSize { {}, "Plan size" }, preview;
+                lSize { {}, "Plan size" }, lTopo { {}, "Topology" }, lTopoHint, preview;
     juce::TextEditor eName, eNotes, eFixed, eAttack, eRatio, eModes, eRefA, eRefR, eRefRatio, planText;
     juce::TextEditor eRelMin, eRelMax, eAttMin, eAttMax, eRatMin, eRatMax;   // continuous ranges
     juce::ComboBox cChan, cSize, cRelMode, cAttMode, cRatMode;                // none / positions / continuous
+    juce::ComboBox cTopo;                                                     // detector topology: auto / feedforward / feedback
     void updateAxisVisibility();
     juce::ToggleButton tAuto { "Auto release (position or switch)" }, tOpto { "Opto / program-dependent release (no release control)" },
                        tAttackSweep { "Attack sweep" }, tDistortion { "Distortion (THD during GR)" },

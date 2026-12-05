@@ -33,7 +33,7 @@ def _print_markers(m: dict) -> None:
 
 def _print_summary(result: dict) -> None:
     s = result["summary"]
-    print(f"  topology     : {s['topology']}")
+    print(f"  topology     : {s['topology']} (static fit only; the wizard decides at finalize)")
     print(f"  detector     : {s['detector']}")
     print(f"  threshold    : {s['threshold_db']:.2f} dB ({result['static']['domain']})")
     print(f"  ratio        : {s['ratio']:.2f} : 1")

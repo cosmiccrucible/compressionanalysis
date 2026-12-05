@@ -947,7 +947,21 @@ void ResultsPage::showSummary()
     if (v.isVoid())
         lines.add ("(summary.json is missing or unreadable)");
     else
+    {
+        // Revision 10: the topology the model was built with and how it was decided
+        const auto topo = v["topology"];
+        if (topo.isObject() && topo["value"].toString().isNotEmpty())
+        {
+            juce::String t = "Topology: " + topo["value"].toString() + " (" + topo["source"].toString() + ")";
+            if (topo["source"].toString() == "ambiguous")
+                t << " - declare it on the Unit page and build again";
+            if (topo["source"].toString() == "ambiguous" && topo["static_preferred"].toString() == "feedback")
+                t << " (the static fit preferred feedback)";
+            lines.add (t);
+            lines.add ({});
+        }
         flatten (v, {}, lines);
+    }
     table.setText (lines.joinIntoString ("\n"), false);
 }
 

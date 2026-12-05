@@ -141,6 +141,100 @@ R_local = 1 / (1 - dGR/dover)
 
 This exposes level-dependent ratio behaviour that a single `R` cannot capture.
 
+### Topology: feed-forward or feedback (declared, fitted, detected)
+
+The static curve cannot tell the two topologies apart. A feedback detector reads the gain-cell
+output, so with a ratio `R` and a knee `W` its static GR is a fixed point of
+`GR = f(x - GR - T)`; the resulting input/GR curve is again a smooth compressor curve, and a
+feed-forward model with another ratio and knee matches it to a few hundredths of a dB. The
+static RMSE margin between the two fits therefore judges the knee shape, not the topology (on
+the LA-3A plugin it was 0.43 dB). The take analysis stores the static fit, the curve, the
+makeup-corrected GR, the local ratio and the attack / release / sidechain measurements for
+BOTH topologies (`result["model_by_topology"]`, `static["by_topology"]`); the static-RMSE choice
+only decides which one is `result["model"]`.
+
+The dynamics tell them apart: the feedback loop changes the attack and the release shape and
+how the GR depends on the level history. Both topologies run in `fit_dynamics.simulate_dynamics`
+(control rate) and in `model.py` (audio rate) with the same loop: the detector reads the input
+level minus the GR of the previous control step (`model.py` feeds back `dry * 10 ** (-GR / 20)`,
+the signal after the gain cell and before the makeup and the output stage, delayed by one
+sample).
+
+The opto fit works on precomputed per-segment static targets (closed forms, numpy and torch).
+For a feedback unit the target is teacher forced: the detector input is the recorded output
+converted back to the gain-cell output (the makeup, the auto makeup and the output-stage gain
+removed, `det = o - g0 - auto * gr`), i.e. the input level minus the measured GR, per segment
+for the 1 ms dynamics trace and per audio sample (filters, peak detector) for the main-probe
+trace. The fit and the caches are keyed on the topology (the main-probe trace of a feedback fit
+has a cache file of its own, `maintrace_fb_*`). `feedback_cell_signal` is exact only for a unit
+whose output path is the gain cell and the makeup alone (output stage "none", mix 1, GR
+distortion off, neutral `gr_scale`); an `auto_makeup` near 1 is unidentifiable (the output level
+then no longer carries the GR), and `|1 - auto| < 0.2` falls back to `ge = gr`.
+
+Units. `model.process(record_gr=True)` and the static curve are in gain-CELL dB (`ge`). The
+lock-in GR of a capture is the gain CHANGE, `ge * (1 - auto_makeup)`. The fit data are therefore
+converted to cell units (`opto_fit.to_cell_units`, a no-op for `auto_makeup` 0, so such fits are
+bit-identical to before) and the closed-loop score compares the model's `ge` with the converted
+data and reports the error in measured gain-change dB (times `1 - auto`), which keeps the scores
+of the feed-forward and the feedback fit of one take comparable. Without it a unit with a large
+auto makeup would score half its error in one topology and all of it in the other.
+
+Finalize decides (summary.json `topology`):
+
+* declared (questionnaire `topology`): the declaration is used for the static fit and every
+  dynamic fit; both static RMSEs are still reported;
+* auto: both topologies are fitted (static, dynamics) and each fitted model is run free (audio
+  rate, its own topology, the closed loop for feedback) against the measured GR of the dynamics
+  takes. Feedback is chosen when its validation GR RMSE is at least 15 % and at least 0.02 dB lower
+  than feed-forward's and, when both topologies have a held-out figure, its held-out RMSE is lower
+  too; feed-forward on the reverse rule. (The floor was 0.1 dB at first; on clean units both fits
+  are within about 0.04-0.1 dB, so 0.1 dB could only be met when one topology failed badly. The
+  user lowered it on 2026-12-05; the held-out agreement guards the smaller floor.) Otherwise the result is "ambiguous", the
+  fit keeps feed-forward and the report suggests declaring the topology (feedback for LA-2A, LA-3A
+  and other opto levelers). Auto costs a bit more than twice the dynamic-fit time (the feedback fits add the refinement).
+
+Teacher-forcing bias and its refinement. A constant target per segment is not what the real loop
+sees: while the gain charges, the detector input falls and the target with it, so the loop
+settles with the rate `(1 + k) / tau` (`k` the local slope of the static GR curve). Fitting a
+constant target to the measured transient therefore returns time constants about `tau / (1 + k)`
+too short. On a synthetic feedback unit with a true attack of 20 ms the teacher-forced fit gives 9.2 ms
+(ratio 4), 7.4 ms (ratio infinity) and 1.0 ms, the fit bound, on a slope-3 curve; the free-running
+GR RMSE of those models is 0.20, 0.36 and 4.8 dB. The bias leans the decision towards feed-forward
+(a feed-forward model has no such bias) and drives feedback fits to the 1 ms bound.
+
+`opto_fit.closed_loop_refine` removes it for feedback fits (`opto_torch.fit_one` and the joint fit;
+the plain comparison fits too): after the teacher-forced search the model runs its own loop
+(`simulate_dynamics`, control rate) on snippets of the dynamics trace (every run of driving segments
+with its release, rest state at the start, thinned to about 45 000 steps, the random hold-out
+excluded) and is scored against the measured GR in cell units with the transient weights of the
+fit objective. Nelder-Mead over three log scale factors (attack, the slower charge constants,
+the releases; limited to +-3.5 and to the variant bounds) warm-starts from the teacher-forced fit
+and runs until the Nelder-Mead tolerance, or past a soft time target (a quarter of the fit budget)
+once it has made 100 evaluations; a hard ceiling of one full fit budget (the joint budget for the
+joint variant, the per-variant budget for the plain comparison fits) can stop it earlier. It adds
+time to each feedback fit. The refined parameters are kept only when they beat the
+teacher-forced ones on that score. For a feedback fit the variant's `objective_value` and BIC are
+this refinement score (the teacher-forced values stay as `tf_objective_value` / `tf_bic`), so the
+variant recommendation and the memory gate rank feedback variants by it; the held-out RMSE and the
+t90 error stay teacher-forced numbers at the refined parameters (the longer refined constants make
+the teacher-forced t90 look worse than the free-running behaviour is). On the synthetic units above it returns the true 20 ms and 300 ms
+and a closed-loop RMSE of 0.000 dB (tests/test_topology.py `RefinementTests`). Limits: the
+refinement scores the dynamics trace only (the main-probe part of the joint fit stays
+teacher forced); it uses the control-rate loop, which on a steep curve with a fast attack differs
+from the audio-rate model by 0.4-0.8 dB (sub-stepping the loop to 16 steps does not change that, so
+it is the audio-rate model's own ripple and delay, not the discretisation); and `dual` plain fits
+are not refined. The dynamics fit of `fit_dynamics.py` already fits through `simulate_dynamics`
+(closed loop for feedback) and needs no refinement. The decision still rests on the free-running
+audio-rate validation of the final models, not on the refinement score.
+
+On the LA-3A plugin (auto, quick default budget) the feedback fit went from an attack of 1.0 ms, the
+fit bound, and a slow charge constant of 1 ms to 48 ms and 4.8 ms after the refinement (the
+refinement score of the three opto variants fell from 0.97 / 0.92 / 0.93 to 0.85 / 0.79 / 0.79 dB),
+and its free-running GR RMSE against the measured GR (gain-change dB) is 0.395 dB (held-out 0.252)
+against 0.410 dB (held-out 0.272) for the feed-forward fit: a 3 % margin, so the decision is
+"ambiguous" and feed-forward is kept. Before the units fix and the refinement the same comparison
+read 0.99 dB (feedback) against 0.42 dB (feed-forward).
+
 ### Local-ratio gain law
 
 The runtime can consume the raw measured `over -> GR` table, but that table is a

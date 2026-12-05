@@ -57,8 +57,21 @@ namespace
 
 QuestionnairePage::QuestionnairePage (AppContext& c) : WizardPage (c)
 {
-    for (auto* l : { &lName, &lNotes, &lChan, &lFixed, &lAttack, &lRatio, &lModes, &lRef, &lRefA, &lRefR, &lRefRatio, &lSize, &preview })
+    for (auto* l : { &lName, &lNotes, &lChan, &lFixed, &lAttack, &lRatio, &lModes, &lRef, &lRefA, &lRefR, &lRefRatio, &lSize, &lTopo, &lTopoHint, &preview })
         addAndMakeVisible (l);
+    lTopoHint.setText ("Auto: decided from the dynamics when the model is built; it can stay ambiguous (feed-forward is kept). "
+                       "Feed-forward: the detector listens to the input. Feedback: the detector listens to the output - "
+                       "typical for the LA-2A, LA-3A and other opto levelers. Declare it when you know the design. "
+                       "It does not change the plan.", juce::dontSendNotification);
+    lTopoHint.setFont (juce::Font (juce::FontOptions (11.0f)));
+    lTopoHint.setColour (juce::Label::textColourId, juce::Colours::grey);
+    lTopoHint.setMinimumHorizontalScale (1.0f);
+    addAndMakeVisible (cTopo);
+    cTopo.addItem ("Auto", 1);
+    cTopo.addItem ("Feed-forward (sidechain from input)", 2);
+    cTopo.addItem ("Feedback (sidechain from output)", 3);
+    cTopo.setSelectedId (1, juce::dontSendNotification);
+    cTopo.onChange = [this] { if (! loading) { commit(); markOutOfDate(); } };
     for (auto* e : { &eRelMin, &eRelMax, &eAttMin, &eAttMax, &eRatMin, &eRatMax })
         e->setTextToShowWhenEmpty ("min / max", juce::Colours::grey);
     for (auto* cm : { &cRelMode, &cAttMode, &cRatMode })
@@ -132,6 +145,10 @@ void QuestionnairePage::load()
     eNotes.setText (q["unit"]["notes"].toString(), false);
     cChan.setSelectedId (q["channels"].toString() == "stereo" || (int) q["channels"] == 2 ? 2 : 1, juce::dontSendNotification);
     cSize.setSelectedId (q["plan_size"].toString() == "quick" ? 1 : 2, juce::dontSendNotification);
+    {
+        const auto topo = q["topology"].toString().toLowerCase();
+        cTopo.setSelectedId (topo == "feedforward" ? 2 : topo == "feedback" ? 3 : 1, juce::dontSendNotification);
+    }
     auto axisLoad = [&] (const juce::var& axis, const char* posKey, juce::ComboBox& mode, juce::TextEditor& pos,
                          juce::TextEditor& mn, juce::TextEditor& mx)
     {
@@ -183,6 +200,7 @@ void QuestionnairePage::commit()
     if (chanTouched)
         wizard::setProp (q, "channels_set", true);   // the user chose it: a plugin's bus layout no longer overrides it
     wizard::setProp (q, "plan_size", cSize.getSelectedId() == 1 ? "quick" : "full");
+    wizard::setProp (q, "topology", cTopo.getSelectedId() == 2 ? "feedforward" : cTopo.getSelectedId() == 3 ? "feedback" : "auto");
     auto axisCommit = [&] (juce::var axis, const char* posKey, juce::ComboBox& mode, juce::TextEditor& pos,
                            juce::TextEditor& mn, juce::TextEditor& mx) -> juce::Array<juce::var>
     {
@@ -402,6 +420,12 @@ void QuestionnairePage::resized()
     left.removeFromTop (6);
     bPlan.setBounds (left.removeFromTop (26).removeFromLeft (140));
     preview.setBounds ({});
+    // the detector topology sits above the plan (the left column is full)
+    line = r.removeFromTop (24);
+    lTopo.setBounds (line.removeFromLeft (70));
+    cTopo.setBounds (line.removeFromLeft (260));
+    lTopoHint.setBounds (r.removeFromTop (44));
+    r.removeFromTop (4);
     planText.setBounds (r);
 }
 

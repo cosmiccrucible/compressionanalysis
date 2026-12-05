@@ -157,7 +157,7 @@ def _gr_from_levels(in_db: float, out_db: float, makeup_db: float,
     return (raw + makeup_db) / denom
 
 
-def _measure_static(cap: LoadedCapture, detector: str = "peak") -> dict[str, Any]:
+def _measure_static(cap: LoadedCapture, detector: str = "peak", topology: str = "auto") -> dict[str, Any]:
     up = [s for s in cap.manifest["segments"] if s["kind"] == "static_step" and s.get("direction") == "up"]
     down = [s for s in cap.manifest["segments"] if s["kind"] == "static_step" and s.get("direction") == "down"]
     knee = [s for s in cap.manifest["segments"] if s["kind"] == "knee_step"]
@@ -192,24 +192,40 @@ def _measure_static(cap: LoadedCapture, detector: str = "peak") -> dict[str, Any
         raise ValueError("not enough static steps")
     ff = fit_static_curve(x, y, "feedforward")
     fb = fit_static_curve(x, y, "feedback")
-    best = ff if ff["rmse_db"] <= fb["rmse_db"] else fb
-    other = fb if best is ff else ff
+    static_best = ff if ff["rmse_db"] <= fb["rmse_db"] else fb
+    # Revision 10: a declared topology forces the static fit; "auto" keeps the static-RMSE choice
+    # here (the finalize decides on the dynamics, see wizard_engine).
+    if topology in ("feedforward", "feedback"):
+        best = ff if topology == "feedforward" else fb
+    else:
+        best = static_best
     margin = abs(ff["rmse_db"] - fb["rmse_db"])
     conf = float(np.clip(margin / max(best["rmse_db"], 0.05), 0.0, 1.0))
-    g0 = float(best["makeup_db"])
-    auto = float(best.get("auto_makeup", 0.0))
-    denom = 1.0 - auto
-
-    def corrected_gr(xv: float, yv: float) -> float:
-        if abs(denom) < 0.2:
-            return float(xv - (yv - g0))
-        return float((xv + g0 - yv) / denom)
-
-    # Curves for reporting, after removing makeup and auto-makeup gain.
-    up_gr = [corrected_gr(r[0], r[1]) for r in rows_up]
-    down_gr = [corrected_gr(r[0], r[1]) for r in rows_down]
     up_x = [float(r[0]) for r in rows_up]
     down_x = [float(r[0]) for r in rows_down]
+
+    def view(fit: dict[str, Any]) -> dict[str, Any]:
+        """Everything in the static result that depends on the topology of ``fit``: the corrected GR
+        of the steps (makeup and auto-makeup removed) and the local ratio."""
+        g0v = float(fit["makeup_db"])
+        denom = 1.0 - float(fit.get("auto_makeup", 0.0))
+
+        def corrected_gr(xv: float, yv: float) -> float:
+            if abs(denom) < 0.2:
+                return float(xv - (yv - g0v))
+            return float((xv + g0v - yv) / denom)
+
+        ug = [corrected_gr(r[0], r[1]) for r in rows_up]
+        dg = [corrected_gr(r[0], r[1]) for r in rows_down]
+        srt = np.asarray(sorted(zip(x.tolist(), ug)), dtype=np.float64)   # as before: the staircase rows
+        lx_, lr_ = local_ratio(srt[:, 0], srt[:, 1])
+        return {"topology": fit["topology"], "fit": fit, "makeup_db": g0v, "up_gr": ug, "down_gr": dg,
+                "local_ratio": {"input_db": [float(v) for v in lx_], "ratio": [float(v) for v in lr_]}}
+
+    views = {"feedforward": view(ff), "feedback": view(fb)}
+    bv = views[best["topology"]]
+    g0 = bv["makeup_db"]
+    up_gr, down_gr = bv["up_gr"], bv["down_gr"]
 
     # Hysteresis at matched input levels.
     hyst = 0.0
@@ -221,10 +237,8 @@ def _measure_static(cap: LoadedCapture, detector: str = "peak") -> dict[str, Any
         gd = np.interp(common, [p[0] for p in down_pairs], [p[1] for p in down_pairs])
         hyst = float(np.max(np.abs(gu - gd)))
 
-    lx, lr = local_ratio(x, y - 0.0)
-    # Recompute local ratio from GR rather than raw output (removes makeup).
-    gr_sorted = np.asarray(sorted(zip(x.tolist(), up_gr)), dtype=np.float64)
-    lx2, lr2 = local_ratio(gr_sorted[:, 0], gr_sorted[:, 1])
+    # Local ratio from GR rather than raw output (removes makeup).
+    lx2, lr2 = bv["local_ratio"]["input_db"], bv["local_ratio"]["ratio"]
 
     return {
         "feedforward": ff,
@@ -232,6 +246,13 @@ def _measure_static(cap: LoadedCapture, detector: str = "peak") -> dict[str, Any
         "best": best,
         "domain": "peak" if use_peak else "rms",
         "topology": best["topology"],
+        "topology_static_best": static_best["topology"],
+        "topology_forced": topology in ("feedforward", "feedback"),
+        "by_topology": {k: {"makeup_db": v["makeup_db"], "gain_reduction_db": v["up_gr"],
+                            "up": {"input_db": up_x, "gain_reduction_db": v["up_gr"]},
+                            "down": {"input_db": down_x, "gain_reduction_db": v["down_gr"]},
+                            "local_ratio": v["local_ratio"], "rmse_db": v["fit"]["rmse_db"]}
+                        for k, v in views.items()},
         "topology_confidence": round(conf, 4),
         "topology_margin_db": round(float(margin), 5),
         "makeup_db": g0,
@@ -1050,7 +1071,13 @@ def analyze_capture(probe_path: str | Path, processed_path: str | Path,
                     bypass_path: Optional[str | Path] = None,
                     settings_path: Optional[str | Path] = None,
                     validate_seconds: float = 60.0,
-                    fit_dynamics: bool = False) -> dict[str, Any]:
+                    fit_dynamics: bool = False,
+                    topology: str = "auto") -> dict[str, Any]:
+    """Analyse a main probe capture. ``topology`` ("auto" | "feedforward" | "feedback"): which static
+    fit the returned model uses ("auto": the lower static RMSE, as before). The model of both
+    topologies is always stored in ``result["model_by_topology"]`` (Revision 10)."""
+    if topology not in ("auto", "feedforward", "feedback"):
+        raise ValueError(f"topology must be auto, feedforward or feedback (got {topology!r})")
     cap = load_capture(probe_path, processed_path, manifest_path)
     settings, settings_file = _read_settings(processed_path, settings_path)
     # The detector type determines the reference domain for the static curve,
@@ -1062,7 +1089,7 @@ def analyze_capture(probe_path: str | Path, processed_path: str | Path,
     # the model will use; otherwise a hybrid unit is fitted in the RMS domain
     # and then run with a peak detector, which over-compresses by about 3 dB.
     model_detector = "rms" if crest0.get("type") == "rms" else "peak"
-    static = _measure_static(cap, detector=model_detector)
+    static = _measure_static(cap, detector=model_detector, topology=topology)
     makeup = float(static["makeup_db"])
     auto_makeup = float(static["best"].get("auto_makeup", 0.0))
     crest = _measure_crest(cap, makeup, auto_makeup)
@@ -1101,6 +1128,32 @@ def analyze_capture(probe_path: str | Path, processed_path: str | Path,
     )
     params.apparent_hysteresis_db = float(static["hysteresis_db"])
     params.ratio_curve = curve_info.get("ratio_curve", [])
+    # Revision 10: every topology-dependent part of the take analysis (static fit, curve, corrected GR,
+    # the makeup-corrected attack / release / sidechain / stereo measurements) for BOTH topologies, so
+    # the finalize can pick one (declared, or decided on the dynamics) without re-recording.
+    by_topology = {params.topology: params.to_dict()}
+    other = "feedback" if params.topology == "feedforward" else "feedforward"
+    try:
+        o_best = static[other]
+        o_makeup = float(o_best["makeup_db"])
+        o_auto = float(o_best.get("auto_makeup", 0.0))
+        o_static = dict(static, best=o_best)
+        o_curve = _build_curve(o_static, o_best)
+        o_crest = _measure_crest(cap, o_makeup, o_auto)
+        o_crest["model_type"] = model_detector
+        o_params = build_params(
+            static_fit=o_best, detector_fit={**o_crest, "type": model_detector},
+            attack=_measure_attack(cap, o_makeup, o_auto), release=_measure_release(cap, o_makeup, o_auto),
+            sc_fit=_measure_sidechain(cap, o_makeup, o_auto)["fit"], output_fit=output_fit,
+            stereo_link=_measure_stereo(cap, o_makeup, o_auto)["mode"], hysteresis_db=0.0,
+            curve=o_curve["curve"])
+        o_params.apparent_hysteresis_db = float(static["hysteresis_db"])
+        o_params.ratio_curve = o_curve.get("ratio_curve", [])
+        by_topology[other] = o_params.to_dict()
+        static["by_topology"][other]["curve"] = o_curve
+    except Exception as exc:  # noqa: BLE001 - the primary analysis stays valid
+        by_topology[other] = {"error": f"{type(exc).__name__}: {exc}"}
+    static["by_topology"][params.topology]["curve"] = curve_info
     dynamics_fit = None
     if fit_dynamics:
         from .fit_dynamics import fit_dynamic_model
@@ -1141,6 +1194,7 @@ def analyze_capture(probe_path: str | Path, processed_path: str | Path,
         "bypass": bypass,
         "stereo": stereo,
         "model": params.to_dict(),
+        "model_by_topology": by_topology,
         "dynamics_fit": dynamics_fit,
         "validation": validation,
         "summary": {
@@ -1184,6 +1238,18 @@ def load_analysis(path: str | Path) -> dict[str, Any]:
 
 def model_from_analysis(result: dict[str, Any]) -> CompressorParams:
     return CompressorParams.from_dict(result["model"])
+
+
+def model_for_topology(result: dict[str, Any], topology: str) -> Optional[CompressorParams]:
+    """The take-analysis model of ``topology`` ("feedforward" | "feedback"), or None when the analysis
+    has none (an older analysis, or the second fit failed)."""
+    d = (result.get("model_by_topology") or {}).get(topology)
+    if isinstance(d, dict) and "error" not in d and d:
+        return CompressorParams.from_dict(d)
+    m = result.get("model")
+    if isinstance(m, dict) and m.get("topology") == topology:
+        return CompressorParams.from_dict(m)
+    return None
 
 
 def revalidate_analysis(result: dict[str, Any],

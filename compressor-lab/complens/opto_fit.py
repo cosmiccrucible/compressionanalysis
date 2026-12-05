@@ -86,6 +86,7 @@ class Trace:
     holdout_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     seg_of: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int32))
     since_s: np.ndarray = field(default_factory=lambda: np.zeros(0))   # time since the last level change
+    gr_unit: float = 1.0            # 1 - auto_makeup when ``gr`` is in gain-cell units (see to_cell_units)
 
     @property
     def n(self) -> int:
@@ -324,6 +325,65 @@ def _finish_masks(tr: Trace) -> None:
 # closed-form control-rate evaluators (exact for the 1 kHz recursion)
 # ---------------------------------------------------------------------------
 
+def is_feedback(p: CompressorParams) -> bool:
+    """The feedback test of ``model.UniversalCompressor`` (topology or sidechain source)."""
+    return p.topology == "feedback" or p.sidechain_source == "output"
+
+
+def cell_gr_unit(p: CompressorParams) -> float:
+    """``1 - auto_makeup``: measured gain change (lock-in GR) = gain-cell GR x this factor. 1.0 for
+    ``|1 - auto| < 0.2`` (auto about 1 is unidentifiable: the output level no longer carries the GR)."""
+    d = 1.0 - float(p.auto_makeup)
+    return d if abs(d) >= 0.2 else 1.0
+
+
+def to_cell_units(tr, p: CompressorParams):
+    """Copy of ``tr`` (Trace or MainTrace) whose ``gr`` is in gain-cell units, the units of the static
+    curve, of ``model.process(record_gr=True)`` and of every fit target (``gr / (1 - auto_makeup)``).
+    ``tr.gr_unit`` keeps the factor so a score can be reported in measured gain-change units. The trace
+    is returned unchanged when the factor is 1 (auto_makeup 0: bit-identical to the unconverted
+    trace) or when it is already converted."""
+    unit = cell_gr_unit(p)
+    if unit == 1.0 or getattr(tr, "gr_unit", 1.0) != 1.0:
+        return tr
+    out = copy.copy(tr)
+    out.gr = np.asarray(tr.gr, dtype=np.float64) / unit
+    out.gr_unit = unit
+    return out
+
+
+TEACHER_TAIL_STEPS = 600            # window of a steady segment: its last 0.6 s ...
+TEACHER_SKIP_STEPS = 100            # ... without the first 0.1 s (shorter: the first fifth), as segment_target
+
+
+def teacher_forced_targets(tr: "Trace", p: CompressorParams, det_offset_db: float,
+                           lut: Optional[tuple[np.ndarray, np.ndarray]] = None) -> np.ndarray:
+    """Static target (dB) per segment of a dynamics trace for a FEEDBACK static curve.
+
+    A feedback detector reads the gain-cell output: the input level minus the GR the unit applied.
+    The applied GR is the measured one (``tr.gr`` is the gain change against the rested gain, so the
+    gain-cell GR is ``gr / (1 - auto_makeup)``, the conversion of analysis.py's ``det = o - g0 -
+    auto * gr``; ``to_cell_units`` does it, here and for the fit data). Per segment the target is the mean of the static curve over the segment window
+    (last 0.6 s without the first 0.1 s) at ``level + offset - GR``; gaps are 0."""
+    lv, tv = lut if lut is not None else _target_lut(p)
+    tr = to_cell_units(tr, p)
+    u = np.zeros(len(tr.seg_i0), dtype=np.float64)
+    for k, (a, m) in enumerate(zip(tr.seg_i0, tr.seg_n)):
+        level = float(tr.seg_level[k])
+        if level <= SILENCE_DB + 1e-9:
+            continue
+        a, m = int(a), int(m)
+        lo = max(0, m - TEACHER_TAIL_STEPS)
+        lo += min(TEACHER_SKIP_STEPS, (m - lo) // 5)
+        g = tr.gr[a + lo:a + m]
+        g = g[np.isfinite(g)]
+        if g.size == 0:
+            u[k] = float(np.interp(level + det_offset_db, lv, tv))
+        else:
+            u[k] = float(np.mean(np.interp(level + det_offset_db - g, lv, tv)))
+    return u
+
+
 class Sim:
     """Segment structure plus per-segment static target for one (trace, static curve).
 
@@ -340,14 +400,20 @@ class Sim:
             self.n = tr.n
             self.i0 = tr.seg_i0
             self.cnt = tr.seg_n
-            cache: dict[float, float] = {}
-            uu = []
-            for lv in tr.seg_level:
-                key = float(lv)
-                if key not in cache:
-                    cache[key] = 0.0 if key <= SILENCE_DB + 1e-9 else target_gr(key + det_offset_db, static)
-                uu.append(cache[key])
-            self.u = np.array(uu, dtype=np.float64)
+            if is_feedback(static):
+                # Revision 10: the detector of a feedback unit reads the gain-cell output, so the
+                # per-segment target is taken from the measured GR (teacher forcing); the series stays
+                # precomputed and the engines (numpy, torch) are unchanged.
+                self.u = teacher_forced_targets(tr, static, det_offset_db)
+            else:
+                cache: dict[float, float] = {}
+                uu = []
+                for lv in tr.seg_level:
+                    key = float(lv)
+                    if key not in cache:
+                        cache[key] = 0.0 if key <= SILENCE_DB + 1e-9 else target_gr(key + det_offset_db, static)
+                    uu.append(cache[key])
+                self.u = np.array(uu, dtype=np.float64)
         else:
             self.i0, self.cnt = np.asarray(i0), np.asarray(cnt)
             self.u = np.asarray(u, dtype=np.float64)
@@ -1026,6 +1092,200 @@ def control_rate_agreement(p: CompressorParams, tr: Trace, probe_wav: str | Path
             "samples": int(mask.sum()), "detector_offset_db": off}
 
 
+def closed_loop_validation(p: CompressorParams, tr: Trace, probe_wav: str | Path,
+                           seconds: float = 0.0) -> dict[str, Any]:
+    """GR RMSE (dB) of the free-running audio-rate model against the MEASURED GR of a dynamics trace.
+
+    ``UniversalCompressor`` renders the probe in its own topology (a feedback model runs its closed
+    loop, so a teacher-forcing bias of the fit shows up here); its GR is read on the 1 ms grid and
+    compared with ``tr.gr`` over the trained and held-out samples (5 ms around level transitions
+    and silent gaps excluded). Revision 10: the topology decision of the finalize.
+
+    Units: the model's GR (``record_gr``) is the gain-CELL GR, the lock-in GR is the gain CHANGE, ``cell *
+    (1 - auto_makeup)``. The comparison is made in cell units (``to_cell_units``, which the fit data are
+    in as well) and the error is reported in measured gain-change units (``* tr.gr_unit``), so the
+    scores of a feed-forward and a feedback fit of the same take are comparable."""
+    tr = to_cell_units(tr, p)
+    unit = float(tr.gr_unit)
+    audio, sr = read_wav(probe_wav)
+    step = int(round(sr * DT))
+    s_t0 = int(round(tr.t0_s * sr))
+    n = tr.n if seconds <= 0 else min(tr.n, int(seconds * GRID_HZ))
+    x = audio[s_t0:s_t0 + n * step, :1]
+    _, gr = UniversalCompressor(p, sr, 1).process(x, record_gr=True)
+    gr_audio = gr[::step, 0][:n]
+    m = gr_audio.size
+    mask = np.zeros(m, dtype=bool)
+    mask[tr.train_idx[tr.train_idx < m]] = True
+    mask[tr.holdout_idx[tr.holdout_idx < m]] = True
+    mask &= np.isfinite(tr.gr[:m]) & np.isfinite(tr.level_db[:m]) & (tr.level_db[:m] > SILENCE_DB + 1)
+    e = (gr_audio - tr.gr[:m])[mask] * unit
+    if e.size == 0:
+        return {"rms_db": None, "bias_db": None, "max_db": None, "samples": 0}
+    res = {"rms_db": float(math.sqrt(float(np.mean(e * e)))), "bias_db": float(np.mean(e)),
+           "max_db": float(np.max(np.abs(e))), "samples": int(e.size)}
+    hold = np.zeros(m, dtype=bool)
+    hold[tr.holdout_idx[tr.holdout_idx < m]] = True
+    eh = ((gr_audio - tr.gr[:m]) * unit)[mask & hold]
+    res["holdout_rms_db"] = float(math.sqrt(float(np.mean(eh * eh)))) if eh.size else None
+    res["holdout_samples"] = int(eh.size)
+    return res
+
+
+# ---------------------------------------------------------------------------
+# closed-loop refinement of a teacher-forced feedback fit (Revision 10)
+# ---------------------------------------------------------------------------
+
+REFINE_LEAD_STEPS = 30              # rested steps before a snippet (the measured baseline is taken there)
+REFINE_TAIL_STEPS = 1500            # the release after the last active segment of a snippet
+REFINE_MAX_STEPS = 45000            # snippets are thinned (evenly) to about this many steps
+REFINE_ACTIVE_DB = 3.0              # a segment is active when its level is this far above the rest level
+REFINE_BOUND = 3.5                  # |ln scale factor| limit of the search around the teacher-forced fit
+REFINE_FRACTION = 0.25              # soft target: share of a fit budget (the refinement ADDS this time) ...
+REFINE_MIN_EVALS = 100              # ... but it runs at least this many evaluations (synthetic units need 90-116) ...
+REFINE_HARD_FRACTION = 1.0          # ... and never longer than this share of the fit budget
+REFINE_TICK_FRACTION = 0.6          # expected extra time of a feedback fit, for the progress ticker
+_REFINE_GROUPS = (("attack_ms",), ("tau_c",), ("tau_r", "release_ms", "fast_ms", "slow_ms"))
+
+
+def refine_snippets(tr: Trace) -> list[tuple[int, int]]:
+    """``(a, b)`` grid windows for the free-running refinement: every run of consecutive active
+    (driving) segments of the trained groups with ``REFINE_LEAD_STEPS`` rested steps before and the
+    release after it, thinned evenly to about ``REFINE_MAX_STEPS`` steps. The loop state starts at rest in
+    each window; the rested tails of the capture make that true to within the slow components."""
+    rest = [float(tr.seg_level[k]) for k, kind in enumerate(tr.seg_kind)
+            if kind in ("tail", "ref_tail", "initial_rest") and tr.seg_level[k] > SILENCE_DB + 1e-9]
+    rest_db = float(np.median(rest)) if rest else SILENCE_DB
+    groups = np.array([g or "" for g in tr.seg_group])
+    kinds = np.array(tr.seg_kind)
+    active = ((tr.seg_level > rest_db + REFINE_ACTIVE_DB) & (groups != "random") & ~np.isin(kinds, EXCLUDED_KINDS))
+    snips: list[tuple[int, int]] = []
+    k, ns = 0, len(tr.seg_i0)
+    while k < ns:
+        if not active[k]:
+            k += 1
+            continue
+        j = k
+        while j + 1 < ns and active[j + 1]:
+            j += 1
+        a = max(0, int(tr.seg_i0[k]) - REFINE_LEAD_STEPS)
+        b = min(tr.n, int(tr.seg_i0[j] + tr.seg_n[j]) + REFINE_TAIL_STEPS)
+        if b - a > 10:
+            snips.append((a, b))
+        k = j + 1
+    total = sum(b - a for a, b in snips)
+    if total > REFINE_MAX_STEPS and snips:
+        keep = max(1, int(round(len(snips) * REFINE_MAX_STEPS / total)))
+        pick = np.unique(np.round(np.linspace(0, len(snips) - 1, keep)).astype(int))
+        snips = [snips[i] for i in pick]
+    return snips
+
+
+def closed_loop_refine(v: Variant, x: np.ndarray, tr: Trace, static: CompressorParams, off: float,
+                       seconds: float, log: Callable[[str], None] = lambda s: None,
+                       min_evals: int = REFINE_MIN_EVALS, hard_seconds: Optional[float] = None) -> dict[str, Any]:
+    """Free-running refinement of the time constants of a teacher-forced FEEDBACK fit.
+
+    Teacher forcing feeds the detector the measured GR, i.e. one constant static target per segment. The
+    real loop pulls the gain back against the target while it charges, so the fitted time constants come out
+    about ``1 / (1 + slope)`` too short. Here the model runs its own loop (``simulate_dynamics``, control
+    rate, warm-started from ``x``) on ``refine_snippets`` of the trace and is scored against the measured
+    GR (gain-cell units, ``to_cell_units``; weights 1 / (time since the last level change + 50 ms), the
+    transient-weighted score of the fit objective, train samples only, the measured rest value at the
+    start of a snippet subtracted).
+
+    Search: Nelder-Mead over the log scale factors of up to three groups of time constants (attack, the
+    slower charge constants, the releases), each limited to +-``REFINE_BOUND`` and to the variant bounds,
+    until it converges (Nelder-Mead tolerance). ``seconds`` is a soft target: the search goes on past it
+    until ``min_evals`` evaluations are done, and stops at ``hard_seconds`` (default
+    ``REFINE_HARD_FRACTION`` x 4 x ``seconds``) at the latest. The refinement therefore ADDS time to a fit. The result is kept only when it beats the teacher-forced fit on the same
+    score. Returns ``{"x", "applied", "before", "after", "evals", "seconds", "snippet_steps", ...}``
+    (before / after: weighted RMSE, dB, cell units). Pass the variant's ``x`` unchanged when the budget
+    is too small for a single evaluation."""
+    t_start = time.time()
+    snips = refine_snippets(tr)
+    steps = sum(b - a for a, b in snips)
+    groups: list[list[int]] = []
+    for pref in _REFINE_GROUPS:
+        idx = [i for i, n in enumerate(v.names) if any(n == q or (q.startswith("tau_") and n.startswith(q)) for q in pref)]
+        if idx:
+            groups.append(idx)
+    out: dict[str, Any] = {"x": np.asarray(x, dtype=np.float64).copy(), "applied": False, "before": None,
+                           "after": None, "evals": 0, "seconds": 0.0, "snippet_steps": int(steps),
+                           "snippets": len(snips), "groups": len(groups)}
+    if not snips or not groups or seconds <= 0.0:
+        return out
+    ok = np.zeros(tr.n, dtype=bool)
+    ok[tr.train_idx] = True
+    ref = []
+    for a, b in snips:
+        pre = tr.gr[max(0, a - 25):max(a - 5, 1)] if a > 5 else np.zeros(0)
+        pre = pre[np.isfinite(pre)]
+        base = float(np.mean(pre)) if pre.size else 0.0
+        m = ok[a:b] & np.isfinite(tr.gr[a:b])
+        w = np.where(m, 1.0 / (tr.since_s[a:b] + WEIGHT_T0_S), 0.0)
+        ref.append((a, b, np.nan_to_num(tr.gr[a:b] - base, nan=0.0), w))
+    wsum = sum(float(w.sum()) for *_, w in ref)
+    if wsum <= 0.0:
+        return out
+    levels = [tr.level_db[a:b].tolist() for a, b in snips]
+    lo_v, hi_v = np.array(v.lo), np.array(v.hi)
+    x0 = np.asarray(x, dtype=np.float64)
+    soft = t_start + float(seconds)
+    hard = t_start + float(hard_seconds if hard_seconds is not None else 4.0 * REFINE_HARD_FRACTION * seconds)
+
+    class _Out(Exception):
+        pass
+
+    def at(z: np.ndarray) -> np.ndarray:
+        xn = x0.copy()
+        for g, zz in zip(groups, z):
+            xn[g] = x0[g] + zz
+        return np.minimum(np.maximum(xn, lo_v), hi_v)
+
+    state = {"evals": 0, "best": (float("inf"), x0)}
+
+    def score(xn: np.ndarray) -> float:
+        p = to_params(v, unpack(v, xn), static)
+        num = 0.0
+        for (a, b, gm, w), lv in zip(ref, levels):
+            gs = simulate_dynamics(lv, p, GRID_HZ, level_offset_db=off)
+            e = gs - gm
+            num += float(np.dot(w, e * e))
+        return math.sqrt(num / wsum)
+
+    def f(z: np.ndarray) -> float:
+        now = time.time()
+        if state["evals"] >= 1 and (now > hard or (now > soft and state["evals"] >= min_evals)):
+            raise _Out()
+        xn = at(z)
+        val = score(xn)
+        state["evals"] += 1
+        if val < state["best"][0]:
+            state["best"] = (val, xn)
+        return val
+
+    zero = np.zeros(len(groups))
+    try:
+        before = f(zero)
+        t_eval = (time.time() - t_start)
+        log(f"  closed-loop refinement: {len(snips)} snippets, {steps} steps, {t_eval:.1f} s per evaluation, "
+            f"soft budget {seconds:.0f} s, at least {min_evals} evaluations, "
+            f"at most {hard - t_start:.0f} s; teacher-forced fit scores {before:.3f} dB")
+        if time.time() + t_eval < hard:
+            _nelder_mead(f, zero, np.full(len(groups), 0.3), np.full(len(groups), -REFINE_BOUND),
+                         np.full(len(groups), REFINE_BOUND), max_iter=200, tol=1e-6)
+    except _Out:
+        pass
+    best, xb = state["best"]
+    out.update(before=float(before), after=float(best), evals=int(state["evals"]), seconds=time.time() - t_start)
+    if best < before - 1e-9:
+        out.update(x=np.asarray(xb, dtype=np.float64), applied=True)
+    log(f"  closed-loop refinement: {before:.3f} -> {best:.3f} dB in {state['evals']} evaluations, "
+        f"{out['seconds']:.0f} s ({'kept' if out['applied'] else 'teacher-forced fit kept'})")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # main-probe: predicted release time constants and validation
 # ---------------------------------------------------------------------------
@@ -1115,17 +1375,42 @@ def _target_lut(p: CompressorParams) -> tuple[np.ndarray, np.ndarray]:
     return lv, np.array([target_gr(float(x), p) for x in lv])
 
 
+def feedback_cell_signal(p: CompressorParams, y: np.ndarray, gr_db: np.ndarray) -> np.ndarray:
+    """The gain-cell output a feedback detector reads, from the RECORDED output ``y``.
+
+    Exact only for a unit whose output path is the gain cell and the makeup alone: output_stage "none",
+    mix 1, GR distortion off and a neutral ``gr_scale`` (anything else sits between the gain cell and
+    the recording and is not undone here). An ``auto_makeup`` near 1 is unidentifiable: the recorded
+    level then no longer carries the GR (``|1 - auto| < 0.2`` falls back to ``ge = gr``).
+
+    ``model.py`` renders ``y = dry * 10 ** ((-ge + makeup + auto * ge) / 20)`` (then the output stage)
+    and feeds back ``dry * 10 ** (-ge / 20)``; hence ``cell = y * 10 ** (-(makeup + auto * ge) / 20)``
+    with makeup = makeup_db + output_gain_db (the makeup, the auto makeup and the output-stage gain
+    are removed, as in analysis.py's ``det = o - g0 - auto * gr``). ``gr_db`` is the measured GR per
+    sample (gain change against the rested gain); ``ge = gr / (1 - auto)``."""
+    auto = float(p.auto_makeup)
+    denom = 1.0 - auto
+    ge = np.asarray(gr_db, dtype=np.float64) / denom if abs(denom) >= 0.2 else np.asarray(gr_db, dtype=np.float64)
+    mk = float(p.makeup_db) + float(p.output_gain_db)
+    return np.asarray(y, dtype=np.float64) * 10.0 ** (-(mk + auto * ge) * 0.05)
+
+
 def target_series(p: CompressorParams, x: np.ndarray, sr: int,
-                  lut: Optional[tuple[np.ndarray, np.ndarray]] = None) -> np.ndarray:
+                  lut: Optional[tuple[np.ndarray, np.ndarray]] = None, cell: bool = False) -> np.ndarray:
     """Static target GR (dB) per sample: the audio-rate engine's sidechain filters and peak
-    detector (feed-forward, mono, peak mode) followed by the static curve. Starts from rest."""
-    if p.detector != "peak" or p.topology != "feedforward" or p.sidechain_source == "output":
-        raise ValueError("target_series models the feed-forward peak detector only")
+    detector (mono, peak mode) followed by the static curve. Starts from rest.
+
+    ``x`` is the signal at the detector input. Feed-forward: the probe (the input gain is applied
+    here). Feedback: the gain-cell output (``cell=True``, see ``feedback_cell_signal``; the input
+    gain is already in it); with ``cell=False`` a feedback ``p`` reads the probe, i.e. a GR of 0
+    (used for the rested tail the 4 kHz reference gain is taken from)."""
+    if p.detector != "peak":
+        raise ValueError("target_series models the peak detector only")
     lv, tv = lut if lut is not None else _target_lut(p)
     filters = [Biquad(BiquadSpec(**f), sr) for f in p.sidechain_filters]
     pr = math.exp(-1.0 / max(p.detector_release_ms * 0.001 * sr, 1.0))
     opr = 1.0 - pr
-    gain = 10.0 ** (p.input_gain_db * 0.05)
+    gain = 1.0 if cell else 10.0 ** (p.input_gain_db * 0.05)
     det = 0.0
     xs = (np.asarray(x, dtype=np.float64) * gain).tolist()
     d = [0.0] * len(xs)
@@ -1147,11 +1432,11 @@ def target_series(p: CompressorParams, x: np.ndarray, sr: int,
 
 
 def segment_target(p: CompressorParams, x: np.ndarray, sr: int,
-                   lut: Optional[tuple[np.ndarray, np.ndarray]] = None) -> float:
+                   lut: Optional[tuple[np.ndarray, np.ndarray]] = None, cell: bool = False) -> float:
     """Static target (dB) of a steady segment ``x``: the mean of ``target_series`` over the last
     0.6 s of the segment without its first 0.1 s (shorter segments: without the first fifth)."""
     xs = np.asarray(x)[-int(0.6 * sr):]
-    tg = target_series(p, xs, sr, lut)
+    tg = target_series(p, xs, sr, lut, cell)
     skip = min(int(0.1 * sr), tg.size // 5)
     return float(np.mean(tg[skip:]))
 
@@ -1179,6 +1464,7 @@ class MainTrace:
     train_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     since_s: np.ndarray = field(default_factory=lambda: np.zeros(0))
     seg_of: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int32))
+    gr_unit: float = 1.0            # 1 - auto_makeup when ``gr`` is in gain-cell units (see to_cell_units)
 
     @property
     def n(self) -> int:
@@ -1211,7 +1497,15 @@ def _main_table(manifest: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _static_signature(static: CompressorParams) -> int:
-    return zlib.crc32(json.dumps(static.to_dict(), sort_keys=True).encode())
+    """crc32 of the static model. The topology is part of ``to_dict`` already; a feedback model (topology
+    or output sidechain) also gets an explicit suffix, so the trace and fit caches of the two
+    topologies never collide. Feed-forward signatures are unchanged."""
+    raw = json.dumps(static.to_dict(), sort_keys=True).encode()
+    if is_feedback(static):
+        raw += b"|feedback"
+    if cell_gr_unit(static) != 1.0:
+        raw += b"|cellgr"       # the fit data are in gain-cell units (to_cell_units); auto_makeup 0 unchanged
+    return zlib.crc32(raw)
 
 
 def build_main_trace(session_dir: str | Path, name: str, static: CompressorParams,
@@ -1269,12 +1563,19 @@ def build_main_trace(session_dir: str | Path, name: str, static: CompressorParam
         probe, proc = cap.probe[:, 0], cap.processed[:, 0]
         lut = _target_lut(static)
         u = np.zeros(len(rows))
+        fb = is_feedback(static)
+        # Feedback: the targets come from the gain-cell output, which needs the measured GR, so they are
+        # computed after the lock-in below. Only the rested 4 kHz tail needs one before: its target is
+        # taken at a GR of 0 (it sits at the knee).
+        t4_row = next(k for k, r in enumerate(rows) if r["kind"] == "release_tail") if fb else -1
         log(f"main trace {name}: segment targets")
         for k, r in enumerate(rows):
             a = int(round(r["start"] * sr))
             b = int(round((r["start"] + r["dur"]) * sr))
             r["a"], r["b"] = a, b
             if r["kind"] == "gap" or r["kind"] == "end":
+                continue
+            if fb and k != t4_row:
                 continue
             if r["kind"] == "hyst_sweep":
                 if r["piece"] == 0:
@@ -1317,15 +1618,46 @@ def build_main_trace(session_dir: str | Path, name: str, static: CompressorParam
                 continue
             g = g0["4000"] if abs(r["carrier"] - 4000.0) < 1.0 else g0["1000"]
             gr[i0[k]:i0[k] + seg_n[k]] = g - gdb[k][:int(seg_n[k])]
+        if fb:
+            log(f"main trace {name}: feedback targets from the recorded output")
+            n_samp = int(i0[-1]) * step
+            pos_all = s_t0 + np.arange(int(i0[-1])) * step
+            gr_fill = np.where(np.isfinite(gr), gr, 0.0)
+            gr_audio = np.interp(np.arange(s_t0, s_t0 + n_samp), pos_all, gr_fill)
+            for k, r in enumerate(rows):
+                if r["kind"] in ("gap", "end"):
+                    continue
+                a, b = r["a"], r["b"]
+                sl = slice(a, min(b, proc.size))
+                if r["kind"] == "hyst_sweep":
+                    if r["piece"] != 0:
+                        continue
+                    a0 = int(round(r["sweep_start"] * sr))
+                    b0 = min(int(round((r["sweep_start"] + r["sweep_dur"]) * sr)), proc.size)
+                    cs = feedback_cell_signal(static, proc[a0:b0], gr_audio[a0 - s_t0:b0 - s_t0])
+                    tg = target_series(static, cs, sr, lut, cell=True)
+                    plen = int(round(MAIN_PIECE_S * sr))
+                    pm = tg[:(tg.size // plen) * plen].reshape(-1, plen).mean(axis=1)
+                    for q, val in enumerate(pm):
+                        u[k + q] = val
+                    continue
+                if sl.stop - sl.start < 16:
+                    continue
+                cs = feedback_cell_signal(static, proc[sl], gr_audio[sl.start - s_t0:sl.stop - s_t0])
+                u[k] = segment_target(static, cs, sr, lut, cell=True)
         del cap, probe, proc
         if cache is not None:
             np.savez_compressed(cache, gr=gr, u=u, sig=sig, g0_1k=g0["1000"], g0_4k=g0["4000"])
+    unit = cell_gr_unit(static)
+    if unit != 1.0:
+        gr = np.asarray(gr, dtype=np.float64) / unit        # the cache keeps the measured gain change
     mt = MainTrace(
         name=name, t0_s=t0, sr=sr, gr=gr, seg_i0=i0[:-1], seg_n=seg_n.astype(np.int64), seg_u=np.asarray(u),
         seg_kind=[r["kind"] for r in rows], seg_group=[r["group"] for r in rows],
         seg_carrier=np.array([r["carrier"] for r in rows]), seg_level=np.array([r["level"] for r in rows]),
         seg_id=[r["id"] for r in rows], seg_start_s=np.array([r["start"] for r in rows]),
-        seg_dur_s=np.array([r["dur"] for r in rows]), g0=g0, analysis=analysis, manifest=manifest)
+        seg_dur_s=np.array([r["dur"] for r in rows]), g0=g0, analysis=analysis, manifest=manifest,
+        gr_unit=unit)
     _main_masks(mt)
     return mt
 
@@ -1903,7 +2235,7 @@ def run_fit_opto(session_dir: str | Path, out_dir: Optional[str | Path] = None,
     cross_sessions = [Path(c) for c in (cross_sessions or [])]
     static = _static_for(sdir / "01_main" / "analysis" / "model.json")
     log(f"building trace {sdir.name}")
-    tr = build_trace(sdir, sdir.name, scratch)
+    tr = to_cell_units(build_trace(sdir, sdir.name, scratch), static)
     rep: dict[str, Any] = {
         "primary_name": sdir.name, "seed": seed,
         "trace": {"n_seconds": tr.n * DT, "n_train": int(tr.train_idx.size),
@@ -1931,7 +2263,7 @@ def run_fit_opto(session_dir: str | Path, out_dir: Optional[str | Path] = None,
     rep["cross"] = []
     for cdir in cross_sessions:
         cstatic = _static_for(cdir / "01_main" / "analysis" / "model.json")
-        ctr = build_trace(cdir, cdir.name, scratch)
+        ctr = to_cell_units(build_trace(cdir, cdir.name, scratch), cstatic)
         log(f"cross-session prediction on {cdir.name}")
         rep["cross"].append({"name": cdir.name,
                              "dynamics": predict_other(ctr, cstatic, var, np.asarray(rv["theta"]))})
@@ -2023,7 +2355,7 @@ def _joint_context(session_dir: str | Path, scratch: Optional[str | Path], tol: 
                    log: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
     sdir = Path(session_dir)
     static = _static_for(sdir / "01_main" / "analysis" / "model.json")
-    tr = build_trace(sdir, sdir.name, scratch)
+    tr = to_cell_units(build_trace(sdir, sdir.name, scratch), static)
     off = sine_detector_offset_db(static, int(tr.manifest["sample_rate"]))
     mt = build_main_trace(sdir, sdir.name, static, scratch, log=log)
     return {"dir": sdir, "static": static, "tr": tr, "sim": Sim(tr, static, off, tol),
@@ -2570,7 +2902,7 @@ def finalize_v2(report_json: str | Path, session_dir: str | Path, cross_session:
     rec, elig, pool_scores = recommend_v2(rows, v1name)
     rep.update({"recommended": rec, "eligible": elig, "pool_scores": pool_scores, "ranking": scores})
     static = _static_for(sdir / "01_main" / "analysis" / "model.json")
-    tr = build_trace(sdir, sdir.name, scratch)
+    tr = to_cell_units(build_trace(sdir, sdir.name, scratch), static)
     mt = build_main_trace(sdir, sdir.name, static, scratch)
 
     def model_of(name: str) -> CompressorParams:

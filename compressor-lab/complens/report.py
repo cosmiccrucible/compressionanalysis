@@ -334,7 +334,8 @@ def write_report(result: dict[str, Any], path: str | Path,
 
     cards = [
         _card("Topology", str(s["topology"]).upper(),
-              f"confidence {result['static']['topology_confidence']:.0%}"),
+              str(result["static"].get("topology_note")
+                  or "static fit only; the topology is decided at finalize")),
         _card("Detector", str(s["detector"]).upper(),
               f"crest score {result['detector']['peak_vs_rms_score']:+.2f}"),
         _card("Threshold", f"{s['threshold_db']:.2f} dB",

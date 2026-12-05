@@ -942,7 +942,8 @@ def _budget_for(quick: bool, budget: Optional[Budget], budget_s: Optional[float]
 
 def fit_one(tr: of.Trace, static: Any, objective: str, oi: int, kind: str, k: int, dose: bool, seed: int,
             quick: bool, device: Any = "auto", budget: Optional[Budget] = None, budget_s: Optional[float] = None,
-            log: Callable[[str], None] = _NOLOG, **flags: bool) -> dict[str, Any]:
+            log: Callable[[str], None] = _NOLOG, refine_budget_s: Optional[float] = None,
+            **flags: bool) -> dict[str, Any]:
     """GPU counterpart of ``opto_fit._fit_one``: one variant, one objective, one trace.
 
     Same result dictionary (``evaluate`` + name / kind / k / dose / objective_value / theta / seconds /
@@ -959,13 +960,41 @@ def fit_one(tr: of.Trace, static: Any, objective: str, oi: int, kind: str, k: in
     tp = TorchProblem(prob, dev, tol=b.tol_search)
     t0 = time.time()
     x, _, ne = search(tp, v, _fit_rng(seed, v.name, oi), b, log=log)
+    refine = None
+    if of.is_feedback(static):
+        # Revision 10: a teacher-forced feedback fit has time constants that are too short (the constant
+        # per-segment target ignores the loop pulling back while it charges); refine them free-running.
+        rb = float(refine_budget_s) if refine_budget_s is not None else b.seconds
+        refine = of.closed_loop_refine(v, x, tr, static, off, of.REFINE_FRACTION * rb, log=log,
+                                       hard_seconds=of.REFINE_HARD_FRACTION * rb)
+        x = refine["x"]
     f = prob.rmse(v, of.unpack(v, x))
+    f_tf = f
     res = of.evaluate(v, x, tr, sim)
     res["bic_plain_mse"] = res["bic"]
     res.update(of.info_criteria(f * f, int(tr.train_idx.size), v.n_params))
     res.update({"name": v.name, "kind": kind, "k": k, "dose": dose, "objective_value": f,
                 "theta": x.tolist(), "seconds": time.time() - t0, "evals": ne, "engine": f"torch:{dev}"})
+    _use_refine_score(res, refine, f_tf, tr, v)
     return res
+
+
+def _use_refine_score(res: dict[str, Any], refine: Optional[dict[str, Any]], f_tf: float, tr: of.Trace,
+                      v: of.Variant) -> None:
+    """Revision 10: a feedback variant's teacher-forced objective says little about its free-running
+    quality (and changes with the refinement), so the free-running refinement score replaces
+    ``objective_value`` and the BIC that ``recommend`` and the memory gate compare; the teacher-forced
+    values stay as ``tf_objective_value`` / ``tf_bic``. Feed-forward fits (``refine`` None) are unchanged."""
+    if refine is None:
+        return
+    res["closed_loop_refine"] = {kk: vv for kk, vv in refine.items() if kk != "x"}
+    if refine.get("after") is None:
+        return
+    res["tf_objective_value"], res["tf_bic"] = f_tf, res.get("bic")
+    after = float(refine["after"])
+    res["objective_value"] = after
+    res.update(of.info_criteria(after * after, int(tr.train_idx.size), v.n_params))
+    res["objective_kind"] = "closed_loop_refine"
 
 
 def fit_session(tr: of.Trace, static: Any, seed: int = 20261128, quick: bool = False,
@@ -1177,8 +1206,24 @@ def _cache_name(cache: Path, prefix: str, take_id: str, key: str) -> str:
     return f"{take_id}_{key}"
 
 
-def build_project_trace(project: str | Path, take_id: str, scratch: Optional[str | Path] = None
-                        ) -> tuple[of.Trace, Any, dict[str, Any]]:
+def static_for_topology(model_path: Path, static: Any, topology: Optional[str]) -> Any:
+    """``static`` with the static fit of ``topology`` ("feedforward" | "feedback"; None / "auto" keeps
+    it). The take analysis next to ``model_path`` (``analysis.json``) holds the model of both topologies
+    (Revision 10); raises ValueError when the requested one is not there."""
+    if topology in (None, "", "auto") or static.topology == topology:
+        return static
+    if topology not in ("feedforward", "feedback"):
+        raise ValueError(f"topology must be auto, feedforward or feedback (got {topology!r})")
+    from .analysis import load_analysis, model_for_topology
+    ap = Path(model_path).parent / "analysis.json"
+    m = model_for_topology(load_analysis(ap), topology) if ap.exists() else None
+    if m is None:
+        raise ValueError(f"{model_path}: the take analysis has no {topology} model (analyse the take again)")
+    return m
+
+
+def build_project_trace(project: str | Path, take_id: str, scratch: Optional[str | Path] = None,
+                        topology: Optional[str] = None) -> tuple[of.Trace, Any, dict[str, Any]]:
     """``(Trace, static CompressorParams, info)`` of a wizard dynamics take.
 
     The trace is built from the take's ``analysis/dynamics.json``, its ``recorded.wav`` and the probe
@@ -1201,16 +1246,18 @@ def build_project_trace(project: str | Path, take_id: str, scratch: Optional[str
             raise FileNotFoundError(f)
     mode = we._take_mode(take_dir, tj)
     model_path, ref_id = reference_static_model(project, mode)
-    static = of._static_for(model_path)
+    static = static_for_topology(model_path, of._static_for(model_path), topology)
     cache = Path(scratch) if scratch is not None else project / "cache"
     key = trace_cache_key(take_dir, manifest, analysis)
     name = _cache_name(cache, "trace", str(tj.get("id") or take_dir.name), key)
     tr = of.build_trace(project, name, cache, dynamics_analysis=analysis, probe_wav=probe,
                         recorded_wav=recorded, manifest_path=manifest)
+    tr = of.to_cell_units(tr, static)       # fit data in the units of the static curve (auto_makeup 0: no-op)
     info = {"project": str(project), "take": take_dir.name, "take_id": tj.get("id"), "mode": mode,
             "probe_wav": str(probe), "probe_manifest": str(manifest), "recorded": str(recorded),
             "analysis": str(analysis), "static_model": str(model_path), "reference_take": ref_id,
-            "cache_key": key, "n_seconds": tr.n * DT, "n_train": int(tr.train_idx.size),
+            "cache_key": key, "topology": "feedback" if of.is_feedback(static) else "feedforward",
+            "n_seconds": tr.n * DT, "n_train": int(tr.train_idx.size),
             "n_holdout": int(tr.holdout_idx.size)}
     return tr, static, info
 
@@ -1233,7 +1280,10 @@ def build_reference_main_trace(project: str | Path, static: Any, mode: Optional[
             raise FileNotFoundError(f)
     cache = Path(scratch) if scratch is not None else project / "cache"
     key = trace_cache_key(d, manifest, analysis)
-    name = _cache_name(cache, "maintrace", str(tj.get("id") or d.name), key)
+    if of.is_feedback(static):      # its own cache file (the targets differ); the feed-forward name is unchanged
+        name = "fb_" + _cache_name(cache, "maintrace_fb", str(tj.get("id") or d.name), key)
+    else:
+        name = _cache_name(cache, "maintrace", str(tj.get("id") or d.name), key)
     mt = of.build_main_trace(project, name, static, cache, log=log, probe_wav=probe, recorded_wav=recorded,
                              manifest_path=manifest, analysis_path=analysis)
     return mt, {"reference_take": tj.get("id"), "probe": tj.get("probe"), "cache_key": key,
@@ -1267,9 +1317,17 @@ def fit_project_joint(tr: of.Trace, static: Any, project: str | Path, mode: Opti
                        log=log)
     v = of.make_variant("opto", 3, **flags)
     x = np.asarray(jr["theta"])
+    refine = None
+    if of.is_feedback(static):
+        # budget_s is already the joint budget (the caller scales it by JOINT_BUDGET_FACTOR); do not scale again
+        jb = budget_s if budget_s is not None else 60.0 * JOINT_BUDGET_FACTOR
+        refine = of.closed_loop_refine(v, x, tr, static, off, of.REFINE_FRACTION * jb, log=log,
+                                       hard_seconds=of.REFINE_HARD_FRACTION * jb)
+        x = refine["x"]
     sim = of.Sim(tr, static, off)
     d = of.unpack(v, x)
     f = of.Problem([tr], [sim], weighting=objective).rmse(v, d)
+    f_tf = f
     res = of.evaluate(v, x, tr, sim)
     res["bic_plain_mse"] = res["bic"]
     res.update(of.info_criteria(f * f, int(tr.train_idx.size), v.n_params))
@@ -1281,6 +1339,9 @@ def fit_project_joint(tr: of.Trace, static: Any, project: str | Path, mode: Opti
                 "objective_value": f, "joint": True, "joint_objective": jr["objective_value"],
                 "theta": x.tolist(), "seconds": time.time() - t0, "evals": jr["evals"],
                 "engine": f"torch:{dev}", "main_reference": minfo})
+    _use_refine_score(res, refine, f_tf, tr, v)
+    if refine is not None:
+        res["joint_objective_note"] = "optimised before the closed-loop refinement"
     return res
 
 
@@ -1333,7 +1394,8 @@ def fit_project_behaviour(project: str | Path, take_id: str, form: str = "sum", 
                           out_dir: Optional[str | Path] = None, model_name: Optional[str] = None,
                           log: Callable[[str], None] = _NOLOG, joint: Optional[Any] = None,
                           on_step: Optional[Callable[[str, float], None]] = None,
-                          cache: bool = True, refit: bool = False) -> dict[str, Any]:
+                          cache: bool = True, refit: bool = False,
+                          topology: Optional[str] = None) -> dict[str, Any]:
     """Fit the opto release (``form`` "sum": dyn_opto, "max": dyn_auto / SSL-style) to a wizard dynamics take.
 
     ``variants``: names / dicts (see :func:`parse_variant`); default ``SUM_VARIANTS`` or ``MAX_VARIANTS``.
@@ -1344,7 +1406,10 @@ def fit_project_behaviour(project: str | Path, take_id: str, form: str = "sum", 
     and does not stop the others. The joint fit gets ``JOINT_BUDGET_FACTOR`` (2.5) x ``budget_s``.
     With ``cache`` every fit result is stored in ``<project>/cache/fits/`` keyed by the trace cache key,
     form, variant, objective, budget, seed and ``FIT_CODE_VERSION`` and reused (log "cached") unless
-    ``refit``. ``on_step(label, seconds)`` is called before every fit (progress).
+    ``refit``. ``on_step(label, seconds)`` is called before every fit (progress). ``topology``
+    ("feedforward" | "feedback"; None keeps the reference take's own static model): fits against that
+    static fit; a feedback one is teacher forced (``opto_fit.teacher_forced_targets``) and its model
+    carries ``topology = "feedback"``.
     Returns a dict with the per-variant ``opto_fit``-style results (``variants``), the memoryless
     comparison fits (``plain``), the ``recommended`` variant (lowest BIC, fewest parameters within 10
     BIC), its ``model`` (CompressorParams) and ``t90_vs_burst`` rows (measured vs predicted). With
@@ -1358,7 +1423,7 @@ def fit_project_behaviour(project: str | Path, take_id: str, form: str = "sum", 
     dev = resolve_device(device)
     bud = 60.0 if budget_s is None else float(budget_s)
     log(f"building trace {take_id} of {Path(project).name}")
-    tr, static, info = build_project_trace(project, take_id, scratch)
+    tr, static, info = build_project_trace(project, take_id, scratch, topology)
     specs = [parse_variant(s) for s in (variants or (SUM_VARIANTS if form == "sum" else MAX_VARIANTS))]
     if form == "max" and any(k != "opto_max" for k, _, _ in specs):
         raise ValueError("form 'max' needs opto_max variants")
@@ -1370,6 +1435,9 @@ def fit_project_behaviour(project: str | Path, take_id: str, form: str = "sum", 
     step = on_step or (lambda label, secs: None)
     fcache = (Path(project) / "cache" / "fits") if cache else None
     base = [info["cache_key"], of._static_signature(static), form, objective, seed]
+    if of.is_feedback(static):
+        base.append("fb-refine-2")      # the closed-loop refinement of a feedback fit (2: min evals, refine-score ranking)
+    tick = 1.0 + (of.REFINE_TICK_FRACTION if of.is_feedback(static) else 0.0)   # the refinement adds time
     out["cached"] = []
     vmap: dict[str, of.Variant] = {}
     for kind, k, flags in specs:
@@ -1379,7 +1447,7 @@ def fit_project_behaviour(project: str | Path, take_id: str, form: str = "sum", 
         log(f"fitting {v0.name}")
 
         def run(v0=v0, kind=kind, k=k, dose=dose, rest=rest):
-            step(v0.name, bud)
+            step(v0.name, bud * tick)
             return fit_one(tr, static, objective, oi, kind, k, dose, seed, False, device=dev, budget_s=bud,
                            log=log, **rest)
         res, was = _fit_cached(fcache, base + [v0.name, bud, dev.type], refit, run, log, v0.name)
@@ -1414,7 +1482,7 @@ def fit_project_behaviour(project: str | Path, take_id: str, form: str = "sum", 
                 rkey = None
 
             def runj():
-                step(jv.name + " (joint)", jbud)
+                step(jv.name + " (joint)", jbud * tick)
                 return fit_project_joint(tr, static, project, info["mode"], joint, starts=starts, device=dev,
                                          budget_s=jbud, objective=objective, seed=seed, scratch=scratch, log=log)
             res, was = _fit_cached(fcache if rkey else None, base + [jv.name, "joint", jbud, dev.type, rkey],
@@ -1423,8 +1491,10 @@ def fit_project_behaviour(project: str | Path, take_id: str, form: str = "sum", 
                 out["cached"].append(jv.name + " (joint)")
             out["variants"][res["name"]] = res
             vmap[res["name"]] = jv
+            jlabel = ("joint objective before the closed-loop refinement"
+                      if res.get("objective_kind") == "closed_loop_refine" else "joint objective")
             log(f"  {res['name']} (joint): dynamics objective {res['objective_value']:.4f} "
-                f"(joint {res['joint_objective']:.4f}), t90 |ln| {of._f(res['t90_error']['mean_abs_ln'], 2)}, "
+                f"({jlabel} {res['joint_objective']:.4f}), t90 |ln| {of._f(res['t90_error']['mean_abs_ln'], 2)}, "
                 f"held-out {of._f(res['holdout_rmse_db'], 3)} dB, {res['seconds']:.0f} s")
         except Exception as exc:  # noqa: BLE001 - recorded; the other variants stay usable
             out["joint_error"] = f"{type(exc).__name__}: {exc}"
@@ -1434,10 +1504,12 @@ def fit_project_behaviour(project: str | Path, take_id: str, form: str = "sum", 
             pn = of.make_variant(kind, k, dose).name
 
             def runp(kind=kind, k=k, dose=dose, pn=pn):
-                step("plain " + pn, min(bud, 20.0))
+                # the search keeps its 20 s cap; a feedback refinement gets the per-variant budget so the
+                # plain baseline of the memory gate is refined as far as the memory variants
+                step("plain " + pn, min(bud, 20.0) + (bud * of.REFINE_TICK_FRACTION if of.is_feedback(static) else 0.0))
                 return fit_one(tr, static, objective, oi, kind, k, dose, seed, False, device=dev,
-                               budget_s=min(bud, 20.0), log=log)
-            res, was = _fit_cached(fcache, base + ["plain", pn, min(bud, 20.0), dev.type], refit, runp, log, pn)
+                               budget_s=min(bud, 20.0), log=log, refine_budget_s=bud)
+            res, was = _fit_cached(fcache, base + ["plain", pn, min(bud, 20.0)] + ([bud] if of.is_feedback(static) else []) + [dev.type], refit, runp, log, pn)
             if was:
                 out["cached"].append("plain " + pn)
             out["plain"][res["name"]] = res

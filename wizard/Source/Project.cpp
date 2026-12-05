@@ -169,6 +169,7 @@ juce::var Project::defaultQuestionnaire()
     setProp (opt, "dynamics_on_fixed", false);
     setProp (q, "optional", opt);
     setProp (q, "plan_size", "full");
+    setProp (q, "topology", "auto");      // analysis only (auto | feedforward | feedback), not part of the plan signature
     return q;
 }
 

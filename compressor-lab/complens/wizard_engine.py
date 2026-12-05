@@ -667,6 +667,32 @@ def _questionnaire_channels(v: Any) -> int:
     raise WizardError(f"questionnaire.channels must be 1 (mono) or 2 (stereo) (got {v!r})")
 
 
+TOPOLOGIES = ("auto", "feedforward", "feedback")
+ANALYSIS_VERSION = 2        # take_summary.json stamp. 2 (Revision 10): the main-probe analysis stores the
+                            # model of both topologies; older / unstamped take analyses are redone at finalize
+
+
+def topology_value(v: Any) -> str:
+    """A questionnaire ``topology``: auto (default, also missing / null) | feedforward | feedback."""
+    if v is None:
+        return "auto"
+    if isinstance(v, str) and v.strip().lower() in TOPOLOGIES:
+        return v.strip().lower()
+    raise WizardError(f"questionnaire.topology must be \"auto\", \"feedforward\" or \"feedback\" (got {v!r})")
+
+
+def _project_topology(project: Path) -> str:
+    """The declared topology of a project (``auto`` when project.json or the key is missing)."""
+    pj = Path(project) / "project.json"
+    if not pj.exists():
+        return "auto"
+    try:
+        q = json.loads(pj.read_text(encoding="utf-8")).get("questionnaire") or {}
+    except (ValueError, AttributeError, OSError):
+        return "auto"
+    return topology_value(q.get("topology")) if isinstance(q, dict) else "auto"
+
+
 def normalize_questionnaire(q: Any) -> dict[str, Any]:
     """Validate a questionnaire and return a normalised copy. Raises WizardError."""
     if not isinstance(q, dict):
@@ -763,6 +789,8 @@ def normalize_questionnaire(q: Any) -> dict[str, Any]:
         "optional": {k: bool(optional.get(k, False))
                      for k in ("attack_sweep", "distortion", "cross_check", "dynamics_on_fixed")},
         "plan_size": size,
+        # analysis only: never read by build_plan, so it cannot change the plan or its signature
+        "topology": topology_value(q.get("topology")),
     }
 
 
@@ -1642,8 +1670,8 @@ def analyze_one(project: Path, take_dir: Path, validate: bool = True,
     is_ref = _is_reference(project, tj)
     settings_file, settings = _settings_used(take_dir, tj, adir)
     summary: dict[str, Any] = {
-        "version": 1, "take_id": tj.get("id"), "probe": kind, "mode": mode,
-        "reference": is_ref, "ok": False, "reasons": [], "warnings": [], "fields": {},
+        "version": 1, "analysis_version": ANALYSIS_VERSION, "take_id": tj.get("id"), "probe": kind,
+        "mode": mode, "reference": is_ref, "ok": False, "reasons": [], "warnings": [], "fields": {},
         "markers": None, "analysis_dir": str(adir), "settings": settings}
 
     def fail(reason: str, error_kind: str) -> tuple[int, dict[str, Any]]:
@@ -1669,8 +1697,11 @@ def analyze_one(project: Path, take_dir: Path, validate: bool = True,
         marked = bool(_read_json(manifest).get("markers"))
         mk = None
         if kind in ("main", "main_long"):
+            declared = _project_topology(project)
+            summary["topology_declared"] = declared
             res = analyze_capture(probe, recorded, manifest, validate=validate,
-                                  settings_path=settings_file, validate_seconds=validate_seconds)
+                                  settings_path=settings_file, validate_seconds=validate_seconds,
+                                  topology=declared)
             save_analysis(res, adir / "analysis.json")
             save_params(model_from_analysis(res), adir / "model.json")
             write_report(res, adir / "report.html")
@@ -1840,6 +1871,11 @@ def _needs_analysis(project: Path, d: Path, tj: dict[str, Any]) -> bool:
         return True
     if s.get("error_kind") == "missing_file":
         return True
+    if tj.get("probe") in ("main", "main_long", "dynamics") and s.get("analysis_version") != ANALYSIS_VERSION:
+        return True     # no stamp or another version: analysed by older code (Revision 10)
+    if tj.get("probe") in ("main", "main_long") and s.get("ok") and (
+            s.get("topology_declared", "auto") != _project_topology(project)):
+        return True     # the declared topology changed: the take model follows it
     if tj.get("probe") == "screen":            # re-analyse screens made by an older metric
         from .memory_screen import VERSION as _SCREEN_VERSION
         try:
@@ -2363,12 +2399,20 @@ def _fail_records(dyn: list[dict[str, Any]], msg: str) -> list[dict[str, Any]]:
 def fit_release_memory(project: Path, rows: list[dict[str, Any]], budget_s: float, device: str = "auto",
                        log: Callable[[str], None] = locked_print,
                        progress: Callable[[str, float, str], None] = print_progress,
-                       refit: bool = False, skip: Optional[dict[str, str]] = None) -> dict[str, Any]:
+                       refit: bool = False, skip: Optional[dict[str, str]] = None,
+                       topology: Optional[str] = None, fit_sub: str = "", closed_loop: bool = False,
+                       band: tuple[float, float] = (0.3, 0.75)) -> dict[str, Any]:
     """Fit every analysed dynamics take, one after the other (the CUDA-graph cache of opto_torch is
     not thread safe), save ``deliverables/fits/<take>/`` and return ``{"records": [fit_record ...],
     "device", "seconds", "available", "skipped"}``. ``skip`` maps take ids not to fit to the reason.
     Never raises: a missing torch or a bad device gives every take an error record (``available``
-    False), a failing fit gives that take one; the release then falls back to the plain / inferred one."""
+    False), a failing fit gives that take one; the release then falls back to the plain / inferred one.
+
+    Revision 10: ``topology`` ("feedforward" | "feedback"; None keeps the reference take's) selects the
+    static fit the dynamics are fitted against; ``fit_sub`` is appended to the take folder under
+    ``deliverables/fits``; with ``closed_loop`` every record also gets ``closed_loop``: the GR RMSE of the
+    free-running audio-rate model of the fit against the measured GR (``opto_fit.closed_loop_validation``,
+    cached), the input of the topology decision. ``band``: PROGRESS range of this call."""
     out: dict[str, Any] = {"records": [], "device": None, "device_name": None, "seconds": 0.0,
                            "available": True, "budget_s": budget_s, "skipped": []}
     dyn_all = [r for r in rows if r.get("probe") == "dynamics" and r.get("ok")]
@@ -2391,7 +2435,8 @@ def fit_release_memory(project: Path, rows: list[dict[str, Any]], budget_s: floa
             import torch
             name = torch.cuda.get_device_name(dev)
     except Exception as exc:  # noqa: BLE001 - torch missing / broken (ImportError, OSError), bad device
-        why = f"memory fitting needs torch ({exc})" if isinstance(exc, ImportError)             else f"memory fitting unavailable ({type(exc).__name__}: {exc})"
+        why = (f"memory fitting needs torch ({exc})" if isinstance(exc, ImportError)
+               else f"memory fitting unavailable ({type(exc).__name__}: {exc})")
         log(f"{why}; skipping the fits (same as --no-fit)")
         out["available"] = False
         out["error"] = why
@@ -2402,23 +2447,28 @@ def fit_release_memory(project: Path, rows: list[dict[str, Any]], budget_s: floa
     log(f"memory fitting on {dev.type}{' (' + name + ')' if name else ''}, {budget_s:g} s per variant, "
         f"{len(dyn)} dynamics take(s)")
     total = 0.0
+    tick = 1.0 + (opto_torch.of.REFINE_TICK_FRACTION if topology == "feedback" else 0.0)   # refinement adds time
     for r in dyn:
         _, form, variants, joint = _fit_plan(r)
-        total += (len(variants) + (2.5 if joint else 0)) * budget_s + 2 * min(budget_s, 20.0)
-    ticker = _FitTicker(progress, total, dev.type, hi=REFINE_BAND[0])
+        total += ((len(variants) + (2.5 if joint else 0)) * budget_s + 2 * min(budget_s, 20.0)) * tick
+    ticker = _FitTicker(progress, total, dev.type, lo=band[0], hi=band[1])
     try:
         for r in dyn:
             tid = str(r["id"])
             beh, form, variants, joint = _fit_plan(r)
-            fdir = project / "deliverables" / "fits" / tid
-            log(f"fitting {tid} ({beh}, {form} form) ...")
+            fdir = project / "deliverables" / "fits" / (tid + fit_sub)
+            log(f"fitting {tid} ({beh}, {form} form{', ' + topology if topology else ''}) ...")
             try:
                 rep = opto_torch.fit_project_behaviour(
                     project, tid, form=form, variants=variants, device=dev, budget_s=budget_s, joint=joint,
                     out_dir=fdir, model_name=tid, log=lambda m: _fit_log(log, m), refit=refit,
                     on_step=lambda label, secs, tid=tid: ticker.step(
-                        tid, label[5:] if label.startswith("opto ") else label, secs))
+                        tid, label[5:] if label.startswith("opto ") else label, secs),
+                    topology=topology)
                 rec = fit_record(rep, tid, beh, r.get("mode"), r.get("settings"))
+                rec["topology"] = (rep.get("info") or {}).get("topology")
+                if closed_loop:
+                    rec["closed_loop"] = _closed_loop_record(project, tid, rep, topology, opto_torch, refit, log)
                 rec["files"] = sorted(_rel(p, project) for p in fdir.glob("*") if p.is_file())
             except Exception as exc:  # noqa: BLE001 - a failed fit falls back to the plain / inferred release
                 msg = f"{type(exc).__name__}: {exc}"
@@ -2435,6 +2485,145 @@ def fit_release_memory(project: Path, rows: list[dict[str, Any]], budget_s: floa
         ticker.stop()
     out["seconds"] = round(time.time() - t0, 1)
     return out
+
+
+def _closed_loop_record(project: Path, tid: str, rep: dict[str, Any], topology: Optional[str],
+                        opto_torch: Any, refit: bool, log: Callable[[str], None]) -> dict[str, Any]:
+    """``{"rms_db", "bias_db", "samples"}`` of the fitted model of a dynamics take run free (audio rate,
+    its own topology) against the measured GR; ``{"error"}`` when it cannot be evaluated. Cached."""
+    try:
+        tr, _, info = opto_torch.build_project_trace(project, tid, None, topology)
+        model = rep["model"]
+        parts = [_model_sig(model), info["cache_key"], info.get("topology"), "closed_loop", CLOSED_LOOP_CODE]
+        res, _ = _rev8_cached(project, "closedloop", parts, refit,
+                              lambda: opto_torch.of.closed_loop_validation(model, tr, info["probe_wav"]),
+                              log, f"closed-loop validation {tid} ({info.get('topology')})")
+        return res
+    except Exception as exc:  # noqa: BLE001 - the decision then has no data for this take
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+CLOSED_LOOP_CODE = "cl-units-1"  # bump when closed_loop_validation changes (the units fix of Revision 10 QC)
+TOPO_MIN_RELATIVE = 0.15        # the winner's closed-loop GR RMSE is at least 15 % lower ...
+TOPO_MIN_DB = 0.02              # ... and at least 0.02 dB lower than the other topology's (user, 2026-12-05:
+                                # 0.1 dB was almost never met when both fits are good); the held-out
+                                # closed-loop RMSE must also favour the winner when both topologies have one
+
+
+def topology_dynamic_rmse(by_topology: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Mean closed-loop validation GR RMSE (dB) per topology over the dynamics takes that have one in BOTH
+    topologies: ``{"feedforward": x | None, "feedback": x | None, "takes": [ids], "holdout": {"feedforward":
+    x | None, "feedback": x | None}}``. ``holdout`` is the mean held-out RMSE over the same takes, set only
+    when every one of them has a held-out figure in both topologies."""
+    def ok(f: dict[str, Any], tid: str, key: str = "rms_db") -> Optional[float]:
+        for r in f.get("records") or []:
+            if str(r.get("take")) == tid and not r.get("error"):
+                v = (r.get("closed_loop") or {}).get(key)
+                return float(v) if v is not None else None
+        return None
+    ids = []
+    for t in ("feedforward", "feedback"):
+        for r in (by_topology.get(t) or {}).get("records") or []:
+            if str(r.get("take")) not in ids:
+                ids.append(str(r.get("take")))
+    both = [i for i in ids if all(ok(by_topology.get(t) or {}, i) is not None for t in ("feedforward", "feedback"))]
+    out: dict[str, Any] = {"feedforward": None, "feedback": None, "takes": both,
+                           "holdout": {"feedforward": None, "feedback": None}}
+    for t in ("feedforward", "feedback"):
+        if both:
+            out[t] = float(np.mean([ok(by_topology[t], i) for i in both]))
+    if both and all(ok(by_topology[t], i, "holdout_rms_db") is not None
+                    for t in ("feedforward", "feedback") for i in both):
+        for t in ("feedforward", "feedback"):
+            out["holdout"][t] = float(np.mean([ok(by_topology[t], i, "holdout_rms_db") for i in both]))
+    return out
+
+
+def decide_topology(declared: str, static_rmse: dict[str, Optional[float]],
+                    dynamic: Optional[dict[str, Any]], static_best: Optional[str] = None) -> dict[str, Any]:
+    """The topology block (summary.json ``topology``): ``value`` (feedforward | feedback), ``source``
+    (declared | detected | ambiguous), ``static_rmse`` / ``dynamic_rmse`` {feedforward, feedback},
+    ``margin`` and ``reason``.
+
+    Declared: the declaration. Auto: feedback when its closed-loop dynamics validation GR RMSE is at
+    least TOPO_MIN_RELATIVE (15 %) and TOPO_MIN_DB (0.02 dB) lower than feed-forward's and, when both
+    topologies have a held-out figure, its held-out RMSE is lower too; feed-forward on the reverse rule;
+    otherwise ``ambiguous`` and the value stays feedforward (also with no dynamic
+    data to decide on). ``static_best`` is the topology whose static fit was better (the take analysis'
+    ``topology_static_best``); when an ambiguous auto decision keeps feed-forward although the static fit
+    preferred feedback, the reason says so (``static_preferred`` in the block)."""
+    dyn = {k: (dynamic or {}).get(k) for k in ("feedforward", "feedback")}
+    out: dict[str, Any] = {"value": "feedforward", "source": "ambiguous",
+                           "static_rmse": {k: (None if static_rmse.get(k) is None else float(static_rmse[k]))
+                                           for k in ("feedforward", "feedback")},
+                           "dynamic_rmse": dyn, "dynamic_takes": list((dynamic or {}).get("takes") or []),
+                           "holdout_rmse": dict((dynamic or {}).get("holdout") or {"feedforward": None,
+                                                                                    "feedback": None}),
+                           "margin": None, "reason": "", "static_preferred": static_best}
+    pref_fb = (" The static fit preferred feedback, which the dynamics do not confirm; if the unit is a "
+               "feedback design (LA-2A, LA-3A, other opto levelers), declare feedback."
+               if declared == "auto" and static_best == "feedback" else "")
+    both = dyn["feedforward"] is not None and dyn["feedback"] is not None
+    if both:
+        ff, fb = float(dyn["feedforward"]), float(dyn["feedback"])
+        lo, hi = min(ff, fb), max(ff, fb)
+        out["margin"] = {"winner": "feedback" if fb < ff else "feedforward" if ff < fb else None,
+                         "db": hi - lo, "relative": (hi - lo) / hi if hi > 0 else 0.0}
+    if declared in ("feedforward", "feedback"):
+        out.update(value=declared, source="declared", reason=f"declared in the questionnaire ({declared})")
+        return out
+    if not both:
+        out["reason"] = ("no dynamic fit of both topologies to decide on (no dynamics take, or fitting off / "
+                         "failed); feed-forward kept." + pref_fb)
+        return out
+    m = out["margin"]
+    ho = out["holdout_rmse"]
+    has_ho = ho.get("feedforward") is not None and ho.get("feedback") is not None
+    big = bool(m["winner"]) and m["relative"] >= TOPO_MIN_RELATIVE and m["db"] >= TOPO_MIN_DB
+    other = "feedforward" if m["winner"] == "feedback" else "feedback"
+    ho_ok = (not has_ho) or (bool(m["winner"]) and float(ho[m["winner"]]) < float(ho[other]))
+    if big and ho_ok:
+        ho_txt = (f"; held-out {float(ho[m['winner']]):.3f} against {float(ho[other]):.3f} dB" if has_ho else "")
+        out.update(value=m["winner"], source="detected",
+                   reason=f"{m['winner']} closed-loop GR RMSE is {m['db']:.3f} dB ({m['relative'] * 100:.0f} %) "
+                          f"lower{ho_txt}")
+    elif big:
+        out["reason"] = (f"closed-loop GR RMSE FF {ff:.3f} dB, FB {fb:.3f} dB favours {m['winner']}, but the "
+                         f"held-out RMSE (FF {float(ho['feedforward']):.3f} dB, FB {float(ho['feedback']):.3f} dB) "
+                         f"does not; feed-forward kept, declare the topology to settle it." + pref_fb)
+    else:
+        out["reason"] = (f"closed-loop GR RMSE FF {ff:.3f} dB, FB {fb:.3f} dB: the margin ({m['db']:.3f} dB, "
+                         f"{m['relative'] * 100:.0f} %) is below {TOPO_MIN_RELATIVE * 100:.0f} % or "
+                         f"{TOPO_MIN_DB:g} dB; feed-forward kept, declare the topology to settle it." + pref_fb)
+    return out
+
+
+def topology_section(info: dict[str, Any]) -> str:
+    """The report section "Topology" (marked with the source: declared / detected / ambiguous)."""
+    def f(v: Any) -> str:
+        return "-" if v is None else f"{float(v):.3f} dB"
+    st, dy, m = info["static_rmse"], info["dynamic_rmse"], info.get("margin")
+    rows = [("static RMSE (FF / FB)", f"{f(st.get('feedforward'))} / {f(st.get('feedback'))}"),
+            ("dynamic validation GR RMSE (FF / FB)",
+             f"{f(dy.get('feedforward'))} / {f(dy.get('feedback'))}" if dy.get("feedforward") is not None
+             and dy.get("feedback") is not None else "not fitted in both topologies")]
+    ho = info.get("holdout_rmse") or {}
+    if ho.get("feedforward") is not None and ho.get("feedback") is not None:
+        rows.append(("held-out validation GR RMSE (FF / FB)", f"{f(ho['feedforward'])} / {f(ho['feedback'])}"))
+    if m:
+        rows.append(("margin", f"{m['db']:.3f} dB, {m['relative'] * 100:.0f} % lower for "
+                     f"{m['winner'] or 'neither'}"))
+    body = "".join(f"<tr><th>{html_escape(k)}</th><td>{html_escape(v)}</td></tr>" for k, v in rows)
+    txt = (f"<p>Topology: <b>{html_escape(info['value'])}</b> ({html_escape(info['source'])}). "
+           f"{html_escape(info.get('reason') or '')}</p>")
+    note = ("<p class='note'>The static curve of a feedback unit is matched almost exactly by a feed-forward one "
+            "with another ratio and knee, so the static RMSE says little about the topology. The dynamics "
+            "(closed-loop model against the measured GR of the dynamics take) decide when the topology is "
+            "not declared. Declare it on the unit setup page when the unit's design is known.</p>")
+    if info["source"] == "ambiguous":
+        note += ("<p class='note'><b>Ambiguous:</b> feed-forward is kept. Declare the topology on the unit "
+                 "setup page (feedback for LA-2A, LA-3A and other opto levelers) and finalize again.</p>")
+    return "\n".join(["<h2>Topology</h2>", txt, "<table class='kv'>" + body + "</table>", note])
 
 
 def _dyn_skip(rows: list[dict[str, Any]], memory: dict[str, Any]) -> dict[str, str]:
@@ -2477,6 +2666,12 @@ def _model_sig(model: Any) -> int:
     """crc32 of the model dict (the same recipe as opto_fit._static_signature, without importing it)."""
     import zlib
     return zlib.crc32(json.dumps(model.to_dict(), sort_keys=True, default=_jsonable).encode())
+
+
+def _topo_part(model: Any) -> list:
+    """Cache-key part for the topology (the model signature holds it already; this makes it explicit).
+    Empty for feed-forward, so the keys of existing feed-forward caches are unchanged."""
+    return ["feedback"] if (model.topology == "feedback" or model.sidechain_source == "output") else []
 
 
 def _file_hash(path: Path) -> str:
@@ -2571,7 +2766,8 @@ def _rev8_detector(project: Path, model: Any, row: dict[str, Any], refit: bool,
                                             "candidates")},
                 "applied": applied or None, "table": table}
 
-    parts = [_model_sig(model), _file_hash(adir / "detector.json"), _file_hash(man_path), "detector", dp.VERSION]
+    parts = [_model_sig(model), _file_hash(adir / "detector.json"), _file_hash(man_path), "detector", dp.VERSION] \
+        + _topo_part(model)
     out, cached = _rev8_cached(project, "detector", parts, refit, run, log, f"detector fit {row['id']}")
     info = {"measured": True, "take": row["id"], "cached": cached, "valid": True, **out,
             "first_order": res.get("first_order"), "current_detector": {
@@ -2611,7 +2807,7 @@ def _rev8_gr_distortion(project: Path, ref_model: Any, model: Any, row: dict[str
         res["reference_error"] = why
         return res
 
-    parts = [_model_sig(ref_model), _file_hash(dpath), "gr_distortion", gf.VERSION, bypass]
+    parts = [_model_sig(ref_model), _file_hash(dpath), "gr_distortion", gf.VERSION, bypass] + _topo_part(ref_model)
     res, cached = _rev8_cached(project, "grdist", parts, refit, run, log, f"GR distortion fit {row['id']}")
     refine_dir.mkdir(parents=True, exist_ok=True)
     _write_json(refine_dir / "gr_distortion_fit.json", res)
@@ -2664,7 +2860,7 @@ def _rev8_hysteresis(project: Path, model: Any, row: dict[str, Any], refit: bool
                                  refine_iters=HYST_REFINE_ITERS)
 
     parts = [_model_sig(model), _file_hash(adir / "hysteresis.json"), _file_hash(man_path), "hysteresis",
-             hp.VERSION, HYST_GRID_STEP_DB, HYST_REFINE_ITERS]
+             hp.VERSION, HYST_GRID_STEP_DB, HYST_REFINE_ITERS] + _topo_part(model)
     fit, cached = _rev8_cached(project, "hyst", parts, refit, run, log, f"hysteresis fit {row['id']}")
     sig = bool(fit.get("significant"))
     h = float(fit.get("h_db") or 0.0)
@@ -3264,10 +3460,11 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
              progress: Callable[[str, float, str], None] = print_progress
              ) -> tuple[int, dict[str, Any]]:
     import dataclasses
-    from .analysis import load_analysis, model_from_analysis
+    from .analysis import load_analysis, model_for_topology, model_from_analysis
     from .model import save_params
     from .report import write_report
     t_start = time.time()
+    declared = _project_topology(project)       # Revision 10: auto | feedforward | feedback
     budget = default_fit_budget(fit_budget_s)
     deliver = project / "deliverables"
     deliver.mkdir(parents=True, exist_ok=True)
@@ -3316,7 +3513,8 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
                 analysed += 1
             except WizardError as exc:
                 (d / "analysis").mkdir(exist_ok=True)
-                _write_summary(d / "analysis", {"version": 1, "take_id": tj.get("id"),
+                _write_summary(d / "analysis", {"version": 1, "analysis_version": ANALYSIS_VERSION,
+                                                "take_id": tj.get("id"),
                                                 "probe": tj.get("probe"), "ok": False,
                                                 "reasons": [str(exc)], "fields": {},
                                                 "warnings": [], "markers": None})
@@ -3336,21 +3534,50 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
     refs.sort(key=lambda r: plan_modes.index(_take_mode(*r)) if _take_mode(*r) in plan_modes
               else len(plan_modes))
 
-    # memory fits (every analysed dynamics take, one after the other)
+    # memory fits (every analysed dynamics take, one after the other). A declared topology fits once; auto
+    # fits both (feed-forward, then feedback) and the closed-loop validation decides (decide_topology).
     fits: dict[str, Any] = {"records": [], "device": None, "device_name": None, "seconds": 0.0,
                             "available": True, "budget_s": budget, "enabled": bool(fit)}
+    topos = [declared] if declared != "auto" else ["feedforward", "feedback"]
+    fits_by: dict[str, dict[str, Any]] = {}
     if fit and refs:
         try:
             skip = _dyn_skip(rows, release_memory_section(project, rows, offered)[1])
-            fits = dict(fit_release_memory(project, rows, budget, device, log=log, progress=progress,
-                                           refit=refit, skip=skip), enabled=True)
+            span = (0.3, REFINE_BAND[0])
+            for j, t in enumerate(topos):
+                band = (span[0] + (span[1] - span[0]) * j / len(topos),
+                        span[0] + (span[1] - span[0]) * (j + 1) / len(topos))
+                if len(topos) > 1:
+                    log(f"topology auto: fitting the dynamics as {t}")
+                fits_by[t] = dict(fit_release_memory(
+                    project, rows, budget, device, log=log, progress=progress, refit=refit, skip=skip,
+                    topology=t, fit_sub="_feedback" if (declared == "auto" and t == "feedback") else "",
+                    closed_loop=declared == "auto", band=band), enabled=True)
         except Exception as exc:  # noqa: BLE001 - the fit stage must never stop the finalize
             msg = f"memory fitting failed ({type(exc).__name__}: {exc})"
             log(f"{msg}; using the plain / inferred releases")
             dyn = [r for r in rows if r.get("probe") == "dynamics" and r.get("ok")]
             fits = dict(fits, enabled=True, available=False, error=msg, records=_fail_records(dyn, msg))
+            fits_by = {}
     elif not fit:
         log("memory fitting skipped (--no-fit)")
+    # the topology decision (summary.json "topology", the report section, the models below)
+    static_rmse: dict[str, Optional[float]] = {"feedforward": None, "feedback": None}
+    static_best: Optional[str] = None
+    try:
+        if refs:
+            st0 = load_analysis(refs[0][0] / "analysis" / "analysis.json").get("static") or {}
+            static_rmse = {k: (st0.get(k) or {}).get("rmse_db") for k in static_rmse}
+            static_best = st0.get("topology_static_best")
+    except (OSError, ValueError, AttributeError):
+        pass
+    topo_info = decide_topology(declared, static_rmse,
+                                topology_dynamic_rmse(fits_by) if declared == "auto" else
+                                (topology_dynamic_rmse(fits_by) if len(fits_by) == 2 else None), static_best)
+    chosen = topo_info["value"]
+    if chosen in fits_by:
+        fits = fits_by[chosen]
+    log(f"topology: {chosen} ({topo_info['source']}): {topo_info['reason']}")
     progress("fit", REFINE_BAND[0], "fits done" if fits["records"] else "no memory fits")
 
     deliverables: dict[str, Any] = {}
@@ -3374,12 +3601,16 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
         elif a_tol_stored is None:
             _store_project_analog(project, a_tol, a_seed)
     analog_first: dict[str, Any] = {}
+    topology_first: dict[str, Any] = {}
     rev8_first: dict[str, Any] = {k: dict(nm) for k in ("detector", "hysteresis", "gr_distortion", "stereo_link")}
     for i, (d, tj) in enumerate(refs):
         mode = _take_mode(d, tj)
         suffix = "" if i == 0 else "_" + _slug(mode or f"ref{i + 1}")
         res = load_analysis(d / "analysis" / "analysis.json")
-        model = model_from_analysis(res)
+        model = model_for_topology(res, chosen)
+        if model is None:           # an analysis without the model of this topology (hand-made / stale)
+            model = model_from_analysis(res)
+            log(f"analysis of {d.name} has no {chosen} model; using its {model.topology} model")
         mode_rows = ([r for r in rows if (r.get("mode") or None) == (mode or None)]
                      if len(refs) > 1 else rows)
         mode_fits = [f for f in fits["records"] if len(refs) == 1 or (f.get("mode") or None) == (mode or None)]
@@ -3401,11 +3632,22 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
         model = apply_variant(model, a_tol, a_seed)       # the switch default stays off
         mpath = deliver / f"model{suffix}.json"
         save_params(model, mpath)
-        rpath = write_report(res, deliver / f"report{suffix}.html", title=unit or None)
+        res_rep = dict(res, summary=dict(res["summary"], topology=model.topology),
+                       static=dict(res["static"], topology=model.topology,
+                                   topology_note=f"{model.topology} ({topo_info['source']}); see Topology"))
+        if isinstance(res_rep["static"].get(model.topology), dict):
+            res_rep["static"]["best"] = res_rep["static"][model.topology]
+        rpath = write_report(res_rep, deliver / f"report{suffix}.html", title=unit or None)
         modelled = modelled_summary(mode_fits)
         mem_html, mem = release_memory_section(project, mode_rows, offered, modelled)
         insert_section(rpath, mem_html)
         insert_section(rpath, behaviours_section(table, mode_fits, fits, default))
+        try:        # like the Revision 8 sections below, a report problem never blocks the export
+            insert_section(rpath, topology_section(topo_info))
+            topo_sum = dict(topo_info)
+        except Exception as e:      # noqa: BLE001
+            log(f"topology report section failed: {e}")
+            topo_sum = {"error": str(e)}
         try:        # like the refine stages, a report problem never blocks the export
             insert_section(rpath, rev8_sections(rev8, model))
             rev8_sum = rev8_summary(rev8)
@@ -3427,10 +3669,11 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
                        "fit_error": fits.get("error"), "skipped": fits.get("skipped", [])}
         if i == 0:
             memory, behaviours_first, rev8_first, analog_first = mem, beh_summary, rev8_sum, analog_sum
+            topology_first = topo_sum
         entry: dict[str, Any] = {"model": _rel(mpath, project), "report": _rel(rpath, project),
                                  "reference_take": tj.get("id"), "mode": mode,
                                  "release_behaviours": beh_summary, **rev8_sum,
-                                 "analog_summary": analog_sum}
+                                 "analog_summary": analog_sum, "topology": topo_sum}
         upd, ex = _export_model(model, deliver / f"hise{suffix}", name, profile, project, log)
         entry.update(upd)
         entry["export"] = ex
@@ -3450,6 +3693,10 @@ def finalize(project: Path, name: str = "universal_compressor", profile: str = "
         "release_behaviours": behaviours_first,
         **rev8_first,
         "analog_summary": analog_first,
+        "topology": topology_first or {"value": chosen, "source": topo_info["source"],
+                                       "static_rmse": topo_info["static_rmse"],
+                                       "static_preferred": topo_info.get("static_preferred"),
+                                       "dynamic_rmse": topo_info["dynamic_rmse"], "margin": topo_info["margin"]},
         "takes": rows,
         "all_ok": bool(rows) and all(r["ok"] for r in rows) and bool(refs),
         "finalize_seconds": round(time.time() - t_start, 1),

@@ -121,6 +121,20 @@ def simulate_dynamics(levels_db: list[float], p: CompressorParams,
     ``model.sine_detector_offset_db``). In ``opto`` mode the branch recursion of
     the audio-rate model is evaluated with coefficients for ``rate`` (hold,
     release_ms and release_lin_db_s are ignored).
+
+    Feedback (``p.topology == "feedback"`` or ``p.sidechain_source == "output"``, the test of
+    ``model.UniversalCompressor``): a closed loop at control rate. The detector reads the gain-cell
+    output, i.e. the input level minus the previous control step's GR (``model.py`` feeds back
+    ``dry * 10 ** (-ge / 20)``, the signal after the gain cell and before makeup and the output
+    stage, delayed by one sample = one control step here). Every release mode, opto included,
+    runs inside the loop. Feed-forward is unchanged.
+
+    Known limit: on a steep curve (slope >~ 1) with a fast attack the control-rate loop differs from the
+    audio-rate model by 0.4-0.8 dB RMS (tests/test_topology.py ``audio_vs_control``). Sub-stepping the
+    loop (1, 2, 4, 8, 16 steps per control step, tried in Revision 10) does not remove it: the RMS
+    converges to 0.50 / 0.81 dB (attack 1 / 3 ms, slope 3), so it is not the loop discretisation but the
+    audio-rate model's own ripple and one-sample delay, and the validation of a feedback fit therefore
+    uses the audio-rate model (``opto_fit.closed_loop_validation``).
     """
     n = len(levels_db)
     out = np.zeros(n, dtype=np.float64)
@@ -144,6 +158,8 @@ def simulate_dynamics(levels_db: list[float], p: CompressorParams,
     mode = p.release_mode
     gr = fast = slow = mem = 0.0
     opto = mode == "opto"
+    feedback = p.topology == "feedback" or p.sidechain_source == "output"
+    prev_gr = 0.0
     if opto:
         ow, oac, oar, otr0, odose, owref = opto_coeffs(p, rate)
         oext = opto_ext(p, rate)
@@ -151,7 +167,10 @@ def simulate_dynamics(levels_db: list[float], p: CompressorParams,
         olin = max(0.0, float(p.opto_lin_db_s)) / rate
         oy = [0.0] * len(ow)
     for i, lv in enumerate(levels_db):
-        lin = 10.0 ** ((float(lv) + level_offset_db) * 0.05)
+        if feedback:
+            lin = 10.0 ** ((float(lv) + level_offset_db - prev_gr) * 0.05)
+        else:
+            lin = 10.0 ** ((float(lv) + level_offset_db) * 0.05)
         if is_rms:
             det_state = rms_alpha * det_state + (1.0 - rms_alpha) * lin * lin
             det = math.sqrt(max(det_state, 0.0))
@@ -192,6 +211,7 @@ def simulate_dynamics(levels_db: list[float], p: CompressorParams,
                     if gr < tgt:
                         gr = tgt
         out[i] = gr
+        prev_gr = gr
     return out
 
 

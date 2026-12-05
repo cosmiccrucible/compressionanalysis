@@ -560,3 +560,72 @@ Sources for the magnitudes (anecdotal where noted): RC timing tracks the R and C
   - One tolerance and one seed apply to every deliverable model of a project (the main model and each mode), so the same seed gives the same offsets on all of them.
   - `analog-stereo` works from `deliverables/summary.json` (the model, report and export entries): it rewrites each model JSON, replaces the report's "Analogue stereo" section (between HTML comment markers; inserted when missing), re-exports the node, headers and README with the node name and profile of the earlier export (recorded in the summary entry as `node_name` / `profile`, else read from the existing node file), and updates `summary.json`. It checks that every model field other than `analog_*` is unchanged and fails otherwise.
   - The summary carries `analog_summary` (tolerance, seed, `has_offsets`, `default_on`, the stored `offsets` and the readable per-term `terms` list: dB for threshold and gain, % deviation for the scale terms), at the top level and in each deliverable entry. The app row reads the top-level one.
+
+## Revision 10 - feedback topology: declared, fitted and detected (user, 2026-12-05)
+
+Problem. The LA-3A plugin (an output-driven opto design) is fitted as feed-forward.
+- **Static-only choice.** The topology is chosen only by comparing the FF and FB static-curve RMSE
+  (`analysis.py`). The static curve of a feedback compressor is matched almost exactly by a
+  feed-forward one with a different ratio/knee, so that margin (0.43 dB on the LA-3A) judges knee
+  shape, not topology.
+- **Feed-forward-only dynamic fits.** `fit_dynamics.simulate_dynamics` and the opto fit
+  (`opto_fit.target_series`) only model a detector that reads the input, so a feedback choice would
+  lose the dynamic and opto fits.
+- **The DSP is fine.** `model.py`, `CompLensCore.h` and the SNEX header already run feedback,
+  including opto.
+
+1. **Declared topology.**
+   - The questionnaire gets `topology`: `auto` (default) | `feedforward` | `feedback`.
+   - The wizard's unit setup page gets a "Detector topology" combo: Auto / Feed-forward (sidechain
+     from input) / Feedback (sidechain from output). Its hint text gives the LA-2A, LA-3A and other
+     opto levelers as typical feedback designs.
+   - It does not change the take plan or the plan signature, since it is analysis only.
+   - A declared topology is used for the static fit and all dynamic fits. Both static RMSEs are
+     still reported.
+2. **Feedback in the dynamic fits.** The detector signal is the one `model.py` uses in feedback
+   mode: the gain-cell output fed back with a one-sample (one control-step) delay. The executor
+   must take the exact definition from `model.py` (before or after makeup / output stage) and
+   state it.
+   - **`fit_dynamics.simulate_dynamics`:** a closed loop at control rate. The detector reads
+     input level minus the previous step's GR, in the same domain as `model.py`. Every release
+     mode, including opto, gets the loop.
+   - **Opto fit, teacher-forced target.** For feedback, `target_series` / `segment_target` /
+     `build_trace` / `build_main_trace` compute the static target from the recorded output
+     converted back to the gain-cell output, i.e. the signal a feedback detector actually saw.
+     - The conversion removes the makeup, the auto makeup and the output-stage gain, as in
+       `analysis.py`'s `det = o - g0 - auto*gr`.
+     - The target stays a precomputed series, so the numpy and torch engines and the optimiser
+       are unchanged.
+     - Cache and trace signatures include the topology.
+   - **Closed-loop validation.** The free-running model in the existing validation and
+     control-rate agreement runs the closed loop (`model.py` in feedback mode). Any
+     teacher-forcing bias therefore shows up in the reported errors.
+3. **Auto detection uses dynamics.** With `auto`, finalize fits both topologies: static, then
+   dynamics (opto or non-opto as now), then closed-loop validation on the dynamics takes.
+   - **Decision rule:** feedback is chosen when its closed-loop validation GR RMSE is at least
+     15 % and at least 0.1 dB lower than feed-forward's; the reverse rule picks feed-forward.
+     *Amended (user, 2026-12-05):* the floor is 0.02 dB, and when both topologies have a held-out
+     closed-loop RMSE the winner must also be lower there.
+   - **Ambiguous otherwise:** the result is "ambiguous", the fit keeps feed-forward (today's
+     behaviour), and the report says so and suggests declaring the topology.
+   - **Cost:** auto roughly doubles the dynamic-fit time. A declared topology fits once.
+4. **Report and summary.**
+   - A "Topology" section shows: source (declared / detected / ambiguous); static RMSE FF/FB;
+     dynamic validation RMSE FF/FB when both were fitted; the decision with its margin.
+   - summary.json gets `topology` {value, source, static_rmse, dynamic_rmse, margin}.
+   - The Results page shows "Topology: feedback (declared)" or similar in the existing summary
+     text.
+5. **Acceptance.**
+   - **Synthetic ground truth.** Synthetic units are rendered from the model: FF single, FB single,
+     FF opto, FB opto (levels and times like the LA-3A fit).
+     - Declared runs recover the parameters, or the closed-loop GR RMSE is within the current
+       FF-on-FF tolerances.
+     - Auto picks FB for FB units and FF for FF units, or reports ambiguous; it never picks the
+       wrong one.
+   - **No change for feed-forward and old projects.** With topology `feedforward` declared, or
+     absent on an FF-fitted project, results are identical to before for the existing test
+     fixtures.
+   - **LA3A plugin copy** (`scratch\rev8\userproj\LA3A Plugin`):
+     - finalize with `feedback` declared, and with `auto`;
+     - report FF vs FB closed-loop errors and the decision.
+   - **Gates:** full suite, app build with 0 warnings, session and scenario selftests.

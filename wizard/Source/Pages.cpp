@@ -289,7 +289,11 @@ juce::String AppContext::questionnaireSig() const
     // "+s" only for a stereo unit: the stereo IO changes its plan (the stereo link take), not a mono unit's
     const auto c = project.questionnaire()["channels"];
     const bool stereoUnit = c.isString() ? (c.toString() == "stereo" || c.toString() == "2") : (int) c == 2;
-    return juce::String (juce::JSON::toString (project.questionnaire(), true).hashCode64()) + "@" + juce::String (currentRate())
+    // The detector topology is analysis only: it never changes the plan, so it is not part of the signature.
+    auto q = project.questionnaire().clone();
+    if (auto* o = q.getDynamicObject())
+        o->removeProperty ("topology");
+    return juce::String (juce::JSON::toString (q, true).hashCode64()) + "@" + juce::String (currentRate())
            + (stereoUnit && stereoIo() ? "+s" : "");
 }
 
