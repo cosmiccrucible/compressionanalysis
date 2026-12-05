@@ -949,6 +949,39 @@ class HeaderTextTests(unittest.TestCase):
         # the plain core has no hold
         self.assertNotIn("holdSamples", generate_snex_header(self.variant("plain")))
 
+    def test_feedback_models_detect_the_feedback_value_in_both_loops(self):
+        # the C++ header stored x * gc but detected the input; a feedback model now switches the
+        # detector input on parameters_.topology in the plain loop and in the analogue loop, and a
+        # feed-forward model keeps its text (the hashes of test_release_behaviours pin that)
+        for name in self.models:
+            ff = generate_cpp_header(self.variant(name))
+            self.assertEqual(self.variant(name).topology, "feedforward")
+            self.assertNotIn("channel_[0].feedback : x0", ff, name)
+            self.assertNotIn("const bool fb", ff, name)
+            # the original detector lines of both loops
+            self.assertIn("            float d0 = detect(x0, 0);\n"
+                          "            float d1 = nc > 1 ? detect(x1, 1) : d0;\n", ff, name)
+            self.assertIn("            const float d0 = detect(x0, 0);\n", ff, name)
+            self.assertIn("            const float d1 = detect(x1, 1);\n", ff, name)
+            fb = generate_cpp_header(dataclasses.replace(self.variant(name), topology="feedback"))
+            self.assertIn("int topology = 1;", fb)
+            plain = _between(fb, "    void processBlock(", "void process(float* left")
+            self.assertIn("const bool fb = parameters_.topology != 0;", plain, name)
+            self.assertIn("float d0 = detect(fb ? channel_[0].feedback : x0, 0);", plain, name)
+            self.assertIn("float d1 = nc > 1 ? detect(fb ? channel_[1].feedback : x1, 1) : d0;", plain, name)
+            an = _between(fb, "void processBlockAnalog(", "void updateCoefficients()")
+            self.assertIn("const float d0 = detect(fb ? channel_[0].feedback : x0, 0);", an, name)
+            self.assertIn("const float d1 = detect(fb ? channel_[1].feedback : x1, 1);", an, name)
+            self.assertIn("channel_[0].feedback = x0 * gc0;", an)       # gc0 from ge0 = GR * gr_scale
+            self.assertIn("const float gc0 = dbToGain(-ge0);", an)
+            # without offsets: only the plain loop
+            nofs = generate_cpp_header(dataclasses.replace(self.models[name], topology="feedback"))
+            self.assertNotIn("processBlockAnalog", nofs)
+            self.assertIn("float d0 = detect(fb ? channel_[0].feedback : x0, 0);", nofs, name)
+            for text in (fb, nofs):
+                text.encode("ascii")
+                self.assertEqual(text.count("{") - text.count("}"), 0, name)
+
     def test_the_off_path_is_the_original_code(self):
         # the original sample loops are untouched; the variant only branches before them
         for name in ("plain", "opto"):
@@ -976,7 +1009,7 @@ class HeaderParityTests(unittest.TestCase):
         cls.x = r9.stereo_probe(cls.seconds)
         cls.cases = {name: (p, opt) for name, p, opt in r9.header_cases()}
 
-    def check(self, name, kinds=("cpp", "snex")):
+    def check(self, name, kinds=("cpp", "snex"), lr=True):
         p, opt = self.cases[name]
         an = opt.get("analog")
         n = len(self.x)
@@ -988,7 +1021,8 @@ class HeaderParityTests(unittest.TestCase):
                 d = (gc[:, 0] - gp.mean(axis=1)) if kind == "cpp" else (gc - gp)
                 self.assertLessEqual(float(np.sqrt(np.mean(d * d))), r9.GR_TOL, (name, kind, exact))
                 self.assertLessEqual(r9.rel_db(yc - yp, yp), r9.HEADER_OUT_TOL, (name, kind, exact))
-        self.assertGreater(float(np.sqrt(np.mean((gp[:, 0] - gp[:, 1]) ** 2))), 0.05, name)   # L and R differ
+        if lr:
+            self.assertGreater(float(np.sqrt(np.mean((gp[:, 0] - gp[:, 1]) ** 2))), 0.05, name)   # L and R differ
 
     def test_plain_model(self):
         self.check("single")
@@ -1022,6 +1056,15 @@ class HeaderParityTests(unittest.TestCase):
             self.assertEqual(len(rows), 2, only)               # cpp and snex
             for r in rows:
                 self.assertTrue(r["ok"], r)
+
+    def test_feedback_topology(self):
+        # the detector hears x * gc of the previous sample (gc from the applied GR, * gr_scale with the
+        # variant on), in the analogue loop and in the plain loop (no offsets)
+        for name in r9.FEEDBACK_HEADER_MODELS:
+            self.check(f"feedback: {name}")
+            self.check(f"feedback, plain loop: {name}", lr=False)
+        self.check("feedback: x4 single")                         # every term far above the noise
+        self.check("feedback: run-time switch (off/on/off)")      # plain loop -> analogue loop -> plain loop
 
     def test_switch_off_and_mono_are_bit_identical_to_the_single_model(self):
         rows = r9.header_off_checks(2.0, only="off single")

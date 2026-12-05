@@ -32,7 +32,10 @@ part the headers reproduce exactly (rp.parametric; plus a "full" model with hyst
 detector and auto makeup) against Python's two references with the same limits, for every release code path of the
 headers (plain, hold + linear release, program table, dual, legacy auto, opto sum / max / refined, the extended
 code), the four links, x4 offsets and the switch (model flag, parameter, run time); with the switch off the header
-renders bit-identically the header of the model without offsets, and a mono stream ignores the offsets.
+renders bit-identically the header of the model without offsets, and a mono stream ignores the offsets. Feedback
+topology models (single, hold + linear release, program, dual, opto, full) are tested with the variant on (the
+analogue loop) and off (the plain loop); their exact reference is Python's generic loop run sample by sample with
+the feedback value passed as the key.
 
 Run from compressor-lab:  python tools/cpp_parity/rev9_parity.py [--seconds 5] [-k substring]
                           [--head-exe path/to/older/cpp_parity.exe] [--what core|headers|all]
@@ -117,9 +120,23 @@ def digest(y: np.ndarray, g: np.ndarray) -> str:
     return hashlib.sha1(np.ascontiguousarray(y).tobytes() + np.ascontiguousarray(g).tobytes()).hexdigest()
 
 
+def _exact_feedback(u: UniversalCompressor, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Python's generic loop (the exact gain computer) for a feedback model: a passed key replaces the
+    feedback value, so the loop runs sample by sample with the key = the feedback value (u.fb_state, the
+    previous dry * gc), which is what the loop itself would detect without a key."""
+    y = np.empty_like(x, dtype=np.float64)
+    g = np.empty((len(x), x.shape[1]), dtype=np.float64)
+    for i in range(len(x)):
+        yi, gi = u.process(x[i:i + 1], sidechain=u.fb_state.copy()[None, :], record_gr=True)
+        y[i] = yi[0]
+        g[i] = gi[0]
+    return y, g
+
+
 def run_python(params: CompressorParams, x: np.ndarray, exact: bool, analog: bool | None = None,
                toggles: list[tuple[int, int]] | None = None) -> tuple[np.ndarray, np.ndarray]:
     u = UniversalCompressor(params, SR, x.shape[1])
+    fb_exact = exact and params.topology == "feedback"
     if analog is not None:
         u.set_analog_stereo(analog)
     bounds = [0] + [f for f, _ in (toggles or [])] + [len(x)]
@@ -130,7 +147,10 @@ def run_python(params: CompressorParams, x: np.ndarray, exact: bool, analog: boo
         a, b = bounds[k], bounds[k + 1]
         if b > a:
             # the generic loop (exact gain computer) is taken whenever a sidechain is passed
-            y, g = u.process(x[a:b], sidechain=(x[a:b] if exact else None), record_gr=True)
+            if fb_exact:
+                y, g = _exact_feedback(u, x[a:b])
+            else:
+                y, g = u.process(x[a:b], sidechain=(x[a:b] if exact else None), record_gr=True)
             ys.append(y)
             gs.append(g)
     return np.concatenate(ys), np.concatenate(gs)
@@ -311,7 +331,22 @@ def header_cases() -> list[tuple[str, CompressorParams, dict]]:
     v = apply_variant(base, TOLERANCE, SEED)
     out.append(("switched by the parameter (model flag off)", R(v, analog_stereo=False), {"analog": 1}))
     out.append(("run-time switch (off/on/off)", R(v, analog_stereo=False), {"toggles": "thirds"}))
+    for name in FEEDBACK_HEADER_MODELS:
+        fbm = R(models[name], topology="feedback")
+        out.append((f"feedback: {name}", R(apply_variant(fbm, TOLERANCE, SEED), analog_stereo=True), {}))
+        out.append((f"feedback, plain loop: {name}", fbm, {"plain": True}))
+    fbv = apply_variant(R(models["single"], topology="feedback"), TOLERANCE, SEED)
+    out.append(("feedback: x4 single", R(fbv, analog_stereo=True, analog_offsets=exaggerate(fbv.analog_offsets)), {}))
+    out.append(("feedback: run-time switch (off/on/off)", R(fbv, analog_stereo=False), {"toggles": "thirds"}))
     return out
+
+
+# Feedback topology header cases: every release code path family (plain, hold + linear release, program
+# table, dual, opto, the full static model); "plain loop" = no offsets (processBlock), else the variant on
+# (processBlockAnalog).
+FEEDBACK_HEADER_MODELS = ("single", "single + hold + linear release", "program release", "dual",
+                          "opto sum (la2a)", "opto max (ssl)",
+                          "full (gr dist, hysteresis, tanh, rms, auto makeup)")
 
 
 def _header_out(kind: str, tag: str) -> np.ndarray:
@@ -357,7 +392,7 @@ def run_headers(seconds: float, only: str = "", kinds: tuple[str, ...] = ("cpp",
             row["gr_diff_lr"] = float(np.sqrt(np.mean((gp[:, 0] - gp[:, 1]) ** 2)))
             row["ok"] = (row["gr_rms_exact"] <= GR_TOL and row["gr_rms_lut"] <= GR_TOL
                          and row["out_db_exact"] <= HEADER_OUT_TOL and row["out_db_lut"] <= HEADER_OUT_TOL
-                         and row["effect_db"] > -80.0)
+                         and (opt.get("plain") or row["effect_db"] > -80.0))
             rows.append(row)
     return rows
 

@@ -811,6 +811,40 @@ def _analog_cpp(text: str, p: CompressorParams, info: Optional[dict[str, Any]]) 
     return text
 
 
+# ---------------------------------------------------------------------------
+# Feedback topology in the generated C++ header
+# ---------------------------------------------------------------------------
+# The C++ core always stored the feedback value (x * gc of the previous sample, gc from the applied
+# GR; with Analogue Stereo the effective GR * gr_scale) but its detector heard the input. A model with
+# topology "feedback" gets the detector input switched at run time on parameters_.topology (the SNEX
+# header, complens/model.py and CompLensCore.h do the same). The switch is patched into the finished
+# text so that a feed-forward model keeps exactly the text (and output) it had before. Consequence: only
+# a header exported from a feedback model can switch; in a feed-forward export setTopology() and the
+# topology parameter do not change the detector (the SNEX header always switches).
+
+def _feedback_cpp(text: str) -> str:
+    """Generated C++ header text whose detectors hear the feedback value when topology is 1."""
+    text = _swap(text,
+                 "            float d0 = detect(x0, 0);\n"
+                 "            float d1 = nc > 1 ? detect(x1, 1) : d0;\n",
+                 "            // Topology 1 (feedback): the detector hears the gain cell output of the previous sample.\n"
+                 "            const bool fb = parameters_.topology != 0;\n"
+                 "            float d0 = detect(fb ? channel_[0].feedback : x0, 0);\n"
+                 "            float d1 = nc > 1 ? detect(fb ? channel_[1].feedback : x1, 1) : d0;\n")
+    if "processBlockAnalog" in text:
+        text = _swap(text,
+                     "            loadTime(tcs_[0]);\n"
+                     "            const float d0 = detect(x0, 0);\n"
+                     "            loadTime(tcs_[1]);\n"
+                     "            const float d1 = detect(x1, 1);\n",
+                     "            const bool fb = parameters_.topology != 0;   // feedback: previous x * gc\n"
+                     "            loadTime(tcs_[0]);\n"
+                     "            const float d0 = detect(fb ? channel_[0].feedback : x0, 0);\n"
+                     "            loadTime(tcs_[1]);\n"
+                     "            const float d1 = detect(fb ? channel_[1].feedback : x1, 1);\n")
+    return text
+
+
 def _snex_plain_release_step(s: int) -> str:
     """Release of channel ``s`` for the plain (single behaviour) SNEX core, the per-channel form of
     _SNEX_RELEASE_PLAIN (the analogue loop runs the two channels with different coefficient sets)."""
@@ -1743,7 +1777,8 @@ private:
 }} // namespace complens
 """
     text = _ext_precision_cpp(text) if info is not None else text
-    return _analog_cpp(text, p, info) if p.analog_offsets else text
+    text = _analog_cpp(text, p, info) if p.analog_offsets else text
+    return _feedback_cpp(text) if p.topology == "feedback" else text
 
 
 def _snex_target_body(use_curve: bool) -> str:
