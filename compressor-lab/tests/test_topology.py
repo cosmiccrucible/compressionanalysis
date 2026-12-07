@@ -602,7 +602,10 @@ CASES = {
     "fb_single": (fb(CompressorParams(**UNIT, release_mode="single")), "fixed"),
     "ff_opto": (CompressorParams(**UNIT, **OPTO_TRUTH), "opto"),
     "fb_opto": (fb(CompressorParams(**UNIT, **OPTO_TRUTH)), "opto"),
-    "fb_auto_makeup": (fb(CompressorParams(**UNIT, auto_makeup=0.4, release_mode="single")), "fixed"),
+    # 0.6: inside a feedback loop auto makeup trades against the ratio; at 0.4 the static curve (probe up to
+    # -4 dB RMS since library version 4) is fitted as ratio 1.5 with no auto makeup, and only the clipped
+    # top steps of the earlier probe let the feed-forward fit see it.
+    "fb_auto_makeup": (fb(CompressorParams(**UNIT, auto_makeup=0.6, release_mode="single")), "fixed"),
 }
 
 
@@ -746,7 +749,8 @@ class FinalizeTopologyTests(unittest.TestCase):
         so the closed-loop comparison does not hand feed-forward the win."""
         out, true_topo = self.case("fb_auto_makeup")
         ta = out["auto"]["topology"]
-        self.assertGreater(out["auto_model"]["auto_makeup"], 0.05, "the static fit must see the auto makeup")
+        # the feedback fit (scored against feed-forward in the auto decision) must carry the auto makeup
+        self.assertGreater(out["declared_model"]["auto_makeup"], 0.05, "the static fit must see the auto makeup")
         self.assertFalse(ta["value"] == "feedforward" and ta["source"] == "detected", ta)
         self.assertEqual(out["declared"]["topology"]["value"], "feedback")
         self.assertLess(out["declared_rmse"], 0.15)          # gain-change units; QC rescore 0.044

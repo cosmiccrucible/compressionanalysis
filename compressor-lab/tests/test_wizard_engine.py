@@ -377,7 +377,7 @@ class LibraryTests(unittest.TestCase):
             self.assertFalse(res["skipped"])
             lib = json.loads((out / "library.json").read_text())
             self.assertEqual(lib["library_version"], we.LIBRARY_VERSION)
-            self.assertEqual(we.LIBRARY_VERSION, 3)
+            self.assertEqual(we.LIBRARY_VERSION, 4)
             self.assertEqual(lib["sample_rate"], 16000)
             self.assertEqual(set(lib["probes"]),
                              {"calibration", "loop", "screen", "main", "main_long",
@@ -394,7 +394,7 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(lib["probes"]["calibration"]["manifest"], "calibration/calibration.json")
             self.assertEqual(lib["probes"]["loop"]["manifest"], "loop/loop.json")
             self.assertEqual(lib["probes"]["dynamics_generic"]["manifest"], "dynamics_generic/dynamics.json")
-            self.assertEqual(lib["probes"]["main"]["manifest"], "main/probe.json")
+            self.assertEqual(lib["probes"]["main"]["manifest"], "main_v4/probe.json")
             self.assertEqual(lib["probes"]["screen"]["manifest"], "screen/screen.json")
             self.assertEqual(lib["probes"]["screen"]["kind"], "screen")
             self.assertLessEqual(lib["probes"]["screen"]["duration_s"], 75.0)
@@ -410,13 +410,13 @@ class LibraryTests(unittest.TestCase):
             self.assertAlmostEqual(20 * np.log10(np.sqrt(np.mean(seg ** 2))), -18.0, delta=0.05)
 
             stamp = (out / "library.json").stat().st_mtime_ns
-            wav_stamp = (out / "main/probe.wav").stat().st_mtime_ns
+            wav_stamp = (out / "main_v4/probe.wav").stat().st_mtime_ns
             t0 = time.time()
             rc, text, res2 = run_cli("probe-library", "--out", str(out), "--sr", "16000")
             self.assertEqual(rc, 0)
             self.assertTrue(res2["skipped"])
             self.assertEqual((out / "library.json").stat().st_mtime_ns, stamp)
-            self.assertEqual((out / "main/probe.wav").stat().st_mtime_ns, wav_stamp)
+            self.assertEqual((out / "main_v4/probe.wav").stat().st_mtime_ns, wav_stamp)
             self.assertLess(time.time() - t0, first_s)
             # a missing file triggers regeneration
             (out / "loop" / "loop.wav").unlink()

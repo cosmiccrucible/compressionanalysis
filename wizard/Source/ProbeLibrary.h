@@ -32,7 +32,7 @@ namespace wizard
         int libraryVersion() const { return version; }
 
         // Phase-1 ids the wizard needs.
-        static constexpr int kLibraryVersion = 3;   // complens wizard_engine.LIBRARY_VERSION
+        static constexpr int kLibraryVersion = 4;   // complens wizard_engine.LIBRARY_VERSION
 
         static juce::StringArray phase1Ids() { return { "calibration", "loop", "main", "main_long", "dynamics_generic", "screen" }; }
 

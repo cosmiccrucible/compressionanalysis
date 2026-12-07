@@ -52,7 +52,8 @@ import numpy as np
 
 from .audio import read_wav, write_wav
 
-LIBRARY_VERSION = 3          # 2: "screen" probe; 3: hysteresis / detector / stereo_link session probes
+LIBRARY_VERSION = 4          # 2: "screen" probe; 3: hysteresis / detector / stereo_link session probes;
+                             # 4: main / main_long sweeps stop at -4 dB RMS (they clipped at full scale)
 CAL_LEVEL_DB = -18.0
 CAL_TONE_S = 3.0
 CAL_SILENCE_S = 2.0
@@ -364,6 +365,13 @@ def load_library(path: Path | str) -> dict[str, Any]:
     return _read_json(p)
 
 
+# Folders of probes whose content changed after takes were recorded with an earlier version. A
+# take.json names its probe file by path, so a changed probe goes to a new folder and the old file
+# stays for the takes recorded with it (they are analysed against what was played). When one of
+# these probes changes again, give it a new folder name too (e.g. main_v5).
+LIBRARY_DIRS = {"main": "main_v4", "main_long": "main_long_v4"}
+
+
 def _library_complete(out: Path, sr: int) -> bool:
     lj = out / "library.json"
     if not lj.exists():
@@ -401,7 +409,7 @@ def make_library(out: Path, sr: int, force: bool = False, bits: int = 32,
     probes: dict[str, Any] = {}
     for pid, kind, purpose, writer in LIBRARY_PROBES:
         t1 = time.time()
-        wav, man, dur = writer(out / pid, sr, bits)
+        wav, man, dur = writer(out / LIBRARY_DIRS.get(pid, pid), sr, bits)
         probes[pid] = {"wav": _rel(wav, out), "manifest": _rel(man, out),
                        "duration_s": round(dur, 3), "kind": kind, "purpose": purpose}
         log(f"  {pid:<17}{dur:8.1f} s  {wav.stat().st_size / 1e6:7.1f} MB  "

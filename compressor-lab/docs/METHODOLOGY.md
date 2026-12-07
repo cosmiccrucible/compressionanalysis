@@ -85,7 +85,7 @@ or chunk size, the host is resetting state; fix that before analysing the model.
 
 ## 3. Static curve, threshold, ratio, knee
 
-The staircase steps a 1 kHz sine from -60 dBFS to 0 dBFS in 3 dB steps, then
+The staircase steps a 1 kHz sine from -60 to -6 dB RMS in 3 dB steps and a last step at -4 dB RMS (-1 dBFS peak; library version 4 and later: earlier probes ran to 0 dB RMS and their top steps were clipped at full scale), then
 back down. A separate fine scan covers the region around the likely threshold in
 1 dB steps. Each step is long enough for the attack to settle; the analyser uses
 the final 35 % of the step.
@@ -672,7 +672,7 @@ leaves a residual error at every h and is not significant either: fit the releas
 
 ## 9. Distortion and amplifier isolation
 
-Stepped 1 kHz sines from -54 to 0 dBFS measure total harmonic distortion (THD)
+Stepped 1 kHz sines from -54 to -6 dB RMS and at -4 dB RMS (-1 dBFS peak) measure total harmonic distortion (THD)
 at the output. Two two-tone tests (1 kHz + 1.1 kHz at -12 dBFS, 19 kHz + 20 kHz
 at -8 dBFS) measure intermodulation distortion.
 

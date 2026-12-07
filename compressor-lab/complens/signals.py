@@ -18,6 +18,18 @@ import numpy as np
 
 from .audio import db_to_lin, fade, normalize_rms, write_wav
 
+# Highest sine step level, RMS dBFS: its peak is -1 dBFS.
+MAX_SINE_RMS_DB = -4.0
+# Noise segments are scaled down when their random peak would exceed this (-1 dBFS); the analysis
+# measures the played signal, so only the nominal level in the manifest is then approximate.
+PEAK_CEILING = 10.0 ** (-1.0 / 20.0)
+
+
+def _peak_safe(*chans: np.ndarray) -> float:
+    """Common gain (<= 1) that keeps every channel's peak at or below PEAK_CEILING."""
+    peak = max(float(np.max(np.abs(c))) if c.size else 0.0 for c in chans)
+    return min(1.0, PEAK_CEILING / peak) if peak > 0.0 else 1.0
+
 
 @dataclass
 class ProbeConfig:
@@ -34,12 +46,14 @@ class ProbeConfig:
     release_tail_s: float = 3.0
     high_level_db: float = -6.0
     low_level_db: float = -42.0
-    static_levels_db: tuple[float, ...] = tuple(float(x) for x in range(-60, 1, 3))
-    knee_levels_db: tuple[float, ...] = tuple(float(x) for x in range(-42, 1, 1))
+    # Sine levels are RMS dBFS, so a sine peaks 3 dB higher: the sweeps stop at MAX_SINE_RMS_DB
+    # (-1 dBFS peak). Above -3 dB RMS the WAV writer would hard-clip the steps (write_probe refuses).
+    static_levels_db: tuple[float, ...] = tuple(float(x) for x in range(-60, -5, 3)) + (MAX_SINE_RMS_DB,)
+    knee_levels_db: tuple[float, ...] = tuple(float(x) for x in range(-42, int(MAX_SINE_RMS_DB) + 1, 1))
     sc_freqs_hz: tuple[float, ...] = (40, 80, 160, 315, 630, 1250, 2500, 5000, 10000, 16000)
     sc_level_db: float = -9.0
     crest_level_db: float = -18.0
-    dist_levels_db: tuple[float, ...] = tuple(float(x) for x in range(-54, 1, 6))
+    dist_levels_db: tuple[float, ...] = tuple(float(x) for x in range(-54, -5, 6)) + (MAX_SINE_RMS_DB,)
     include_hysteresis_sweep: bool = True
     include_program_noise: bool = True
     slow_static: bool = False
@@ -303,6 +317,8 @@ class ProbeBuilder:
         # uncorrelated noise than with a common tone.
         nl = _pink_noise(n, self.rng) * db_to_lin(-12.0)
         nr = _pink_noise(n, self.rng) * db_to_lin(-30.0)
+        g = _peak_safe(nl, nr)
+        nl, nr = nl * g, nr * g
         self.add_stereo(fade(nl, sr, 0.01, 0.01), fade(nr, sr, 0.01, 0.01),
                         "stereo_noise", -12.0, {"left_db": -12.0, "right_db": -30.0})
         self.silence(0.3)
@@ -317,6 +333,7 @@ class ProbeBuilder:
         env[int(1.2 * sr): int(1.35 * sr)] = 0.02
         env[int(2.2 * sr): int(2.25 * sr)] = 1.8
         x = fade(x * env, sr, 0.005, 0.02)
+        x = x * _peak_safe(x)
         self._append(x, "program_noise", -16.0, {"rms_db": -16.0})
         self.silence(0.4)
 
@@ -372,6 +389,10 @@ def write_probe(out_dir: str | Path, config: Optional[ProbeConfig] = None,
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     audio, manifest = build_probe(config)
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    if peak > 1.0 + 1e-6:
+        raise ValueError(f"the probe peaks at {20.0 * np.log10(peak):+.2f} dBFS and would be clipped when "
+                         f"written; keep sine levels at or below {MAX_SINE_RMS_DB:g} dB RMS")
     if markers:
         from .markers import add_markers
         audio, manifest = add_markers(audio, manifest, manifest["sample_rate"])
