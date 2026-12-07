@@ -11,6 +11,8 @@ from typing import Any, Iterable, Optional
 
 import numpy as np
 
+from .fit import effective_ratio
+
 COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#e57373", "#ba68c8", "#fff176", "#4db6ac"]
 
 
@@ -325,9 +327,31 @@ def _table(rows: list[tuple[str, Any]]) -> str:
     return f'<table class="kv">{body}</table>'
 
 
+def _ratio_text(result: dict[str, Any], digits: int) -> tuple[str, str]:
+    """(ratio, note) for the static fit in use. The headline is the input-to-output ratio of the fitted
+    curve; a feedback gain computer's own ratio acts on the output inside the loop and is far higher
+    (it tends to infinity as the overall slope nears 2:1), so it is only named as the internal figure."""
+    s = result["summary"]
+    best = result.get("static", {}).get("best") or {}
+    internal = float(best.get("ratio", s["ratio"]))
+    eff = effective_ratio(best) if best else s.get("ratio_effective")
+    topo = str(best.get("topology", s.get("topology", "")))
+    if eff is None:
+        return f"{internal:.{digits}f} : 1", "static fit (no compression past the knee in the measured range)"
+    if topo == "feedback":
+        return f"{eff:.{digits}f} : 1", f"input to output; the gain computer inside the feedback loop is {internal:.{digits}f} : 1"
+    return f"{eff:.{digits}f} : 1", "static fit, input to output"
+
+
 def write_report(result: dict[str, Any], path: str | Path,
                  title: Optional[str] = None) -> Path:
     s = result["summary"]
+    best_fit = result.get("static", {}).get("best") or {}
+    # the fit of the topology in use (finalize may swap static.best for the decided topology)
+    s = dict(s, threshold_db=float(best_fit.get("threshold_db", s["threshold_db"])),
+             knee_db=float(best_fit.get("knee_db", s["knee_db"])))
+    ratio_card, ratio_note = _ratio_text(result, 2)
+    ratio_row, _ = _ratio_text(result, 3)
     src = result["source"]
     name = title or Path(str(src["probe"])).parent.name or "compressor"
     date = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -340,7 +364,7 @@ def write_report(result: dict[str, Any], path: str | Path,
               f"crest score {result['detector']['peak_vs_rms_score']:+.2f}"),
         _card("Threshold", f"{s['threshold_db']:.2f} dB",
               f"{result['static']['domain']}-referenced"),
-        _card("Ratio", f"{s['ratio']:.2f} : 1", "static fit"),
+        _card("Ratio", ratio_card, ratio_note),
         _card("Knee", f"{s['knee_db']:.1f} dB", "soft-knee width"),
         _card("Attack", f"{s['attack_ms']:.1f} ms", "10-90 %"),
         _card("Release", f"{s['release_ms']:.1f} ms",
@@ -365,7 +389,9 @@ def write_report(result: dict[str, Any], path: str | Path,
     static_rows = [
         ("domain", result["static"]["domain"]),
         ("threshold", f"{s['threshold_db']:.3f} dB"),
-        ("ratio", f"{s['ratio']:.3f} : 1"),
+        ("ratio (input to output)", ratio_row),
+        *([("gain computer ratio (in the feedback loop)", f"{float(best_fit['ratio']):.3f} : 1")]
+          if best_fit.get("topology") == "feedback" and best_fit.get("ratio") is not None else []),
         ("knee", f"{s['knee_db']:.3f} dB"),
         ("makeup", f"{s['makeup_db']:.3f} dB"),
         ("fit RMSE", f"{result['static']['best']['rmse_db']:.3f} dB"),

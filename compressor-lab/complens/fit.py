@@ -199,7 +199,53 @@ def fit_static_curve(x: Iterable[float], y: Iterable[float],
         "knee_improvement_db": round(float(knee_gain), 5),
         "points": int(xa.size),
         "fit": [[float(a), float(b)] for a, b in zip(xa, pred)],
+        "effective_ratio": effective_ratio_of(topology, T, R, W, g0, auto, float(np.min(xa)), float(np.max(xa))),
     }
+
+
+def effective_ratio_of(topology: str, threshold: float, ratio: float, knee: float, makeup: float,
+                       auto_makeup: float, x_lo: float, x_hi: float) -> Optional[float]:
+    """Input-to-output ratio of a fitted static curve above its knee, over the measured input range.
+
+    For a feed-forward curve without auto-makeup this is the fitted ratio. A feedback gain computer's
+    ratio acts on the output inside the loop, so the curve's own slope is much shallower (at most 2:1
+    for a plain loop): this is the ratio a listener hears. Returns None when the measured range has no
+    compression past the knee (the slope is taken over the last 18 dB, at most, past the knee).
+    """
+    if not (x_hi > x_lo) or ratio <= 1.0:
+        return None
+    xs = np.linspace(x_lo, x_hi, 241)
+    ys = _predict_static(xs, topology, threshold, ratio, knee, makeup, auto_makeup=auto_makeup)
+    slope = np.gradient(ys, xs)
+    top = float(slope[-1])
+    if not top < 0.98:
+        return None
+    # past the knee: from where the local slope has settled within 2 % of its value at the top
+    settled = np.abs(slope - top) <= 0.02 * max(abs(top), 0.05)
+    i0 = len(xs) - 1
+    while i0 > 0 and settled[i0 - 1]:
+        i0 -= 1
+    i0 = max(i0, int(np.searchsorted(xs, x_hi - 18.0)))
+    if xs[-1] - xs[i0] < 1.0:
+        return None
+    s = float((ys[-1] - ys[i0]) / (xs[-1] - xs[i0]))
+    if s <= 1e-6:
+        return 1000.0
+    return round(1.0 / s, 4)
+
+
+def effective_ratio(fit: dict[str, Any]) -> Optional[float]:
+    """effective_ratio of a fit_static_curve result (also for results saved before it was recorded)."""
+    if fit.get("effective_ratio") is not None:
+        return float(fit["effective_ratio"])
+    pts = fit.get("fit") or []
+    if not pts or fit.get("ratio") is None:
+        return None
+    xs = [float(p[0]) for p in pts]
+    return effective_ratio_of(str(fit.get("topology", "feedforward")), float(fit["threshold_db"]),
+                              float(fit["ratio"]), float(fit.get("knee_db", 0.0)),
+                              float(fit.get("makeup_db", 0.0)), float(fit.get("auto_makeup", 0.0)),
+                              min(xs), max(xs))
 
 
 def local_ratio(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

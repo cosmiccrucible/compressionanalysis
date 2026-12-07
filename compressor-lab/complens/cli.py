@@ -36,7 +36,11 @@ def _print_summary(result: dict) -> None:
     print(f"  topology     : {s['topology']} (static fit only; the wizard decides at finalize)")
     print(f"  detector     : {s['detector']}")
     print(f"  threshold    : {s['threshold_db']:.2f} dB ({result['static']['domain']})")
-    print(f"  ratio        : {s['ratio']:.2f} : 1")
+    eff = s.get("ratio_effective")
+    if eff is not None and s.get("topology") == "feedback":
+        print(f"  ratio        : {eff:.2f} : 1 input to output (gain computer in the loop {s['ratio']:.2f} : 1)")
+    else:
+        print(f"  ratio        : {eff if eff is not None else s['ratio']:.2f} : 1")
     print(f"  knee         : {s['knee_db']:.2f} dB")
     print(f"  attack       : {s['attack_ms']:.2f} ms")
     print(f"  release      : {s['release_ms']:.2f} ms ({s['release_mode']})")

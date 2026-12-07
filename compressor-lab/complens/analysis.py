@@ -1202,6 +1202,7 @@ def analyze_capture(probe_path: str | Path, processed_path: str | Path,
             "detector": crest["type"],
             "threshold_db": best["threshold_db"],
             "ratio": best["ratio"],
+            "ratio_effective": best.get("effective_ratio"),     # input to output (a feedback ratio acts in the loop)
             "knee_db": best["knee_db"],
             "attack_ms": attack["attack_ms"],
             "release_ms": release["release_ms"],

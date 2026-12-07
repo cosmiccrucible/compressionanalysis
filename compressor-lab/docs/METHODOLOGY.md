@@ -153,6 +153,14 @@ makeup-corrected GR, the local ratio and the attack / release / sidechain measur
 BOTH topologies (`result["model_by_topology"]`, `static["by_topology"]`); the static-RMSE choice
 only decides which one is `result["model"]`.
 
+The fitted ratio of a feedback model is the gain computer's own ratio, acting on the output
+inside the loop. A plain loop's overall slope is `1 / (2 - 1/R)`, so it never exceeds 2:1 and an
+internal ratio of 85:1 can describe a curve of about 3.3:1 (the LA-3A plugin, with an
+auto-makeup term of -0.4). Every static fit therefore also records `effective_ratio`, the
+input-to-output slope of the fitted curve past the knee over the measured range (at most the last
+18 dB); the summary carries it as `ratio_effective`, and the report headlines it and names the
+internal ratio as the feedback figure. For feed-forward without auto-makeup the two are equal.
+
 The dynamics tell them apart: the feedback loop changes the attack and the release shape and
 how the GR depends on the level history. Both topologies run in `fit_dynamics.simulate_dynamics`
 (control rate) and in `model.py` (audio rate) with the same loop: the detector reads the input
