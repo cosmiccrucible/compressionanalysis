@@ -434,11 +434,13 @@ class ResultsPage : public WizardPage
 public:
     explicit ResultsPage (AppContext&);
     juce::String title() const override { return "Results"; }
-    juce::String instruction() const override { return "The model is built from the takes. When it is done, the report opens in your browser and everything is in the deliverables folder."; }
-    bool isDone() const override { return banner.state == Banner::Complete || banner.state == Banner::Warnings; }
+    juce::String instruction() const override { return "Press Build model to build the model from the takes (several minutes). When it is done, the report opens in your browser and everything is in the deliverables folder."; }
+    bool isDone() const override { return banner.state == Banner::Complete || banner.state == Banner::Warnings || previousModel; }
     bool isBusy() const override { return running || analogRunning; }
     void onShow() override;
     void resized() override;
+    void requestBuild() { buildOnShow = true; }   // the next onShow builds (an automatic run just finished)
+    void showPrevious();                          // the last build's summary, without building (also on project open)
 private:
     void runFinalize();
     void runAnalog (const juce::StringArray& extraArgs);   // analog-stereo: new tolerance or seed, no refit
@@ -450,17 +452,19 @@ private:
     // Big coloured status box so the end of the process is obvious.
     struct Banner : public juce::Component
     {
-        enum State { Idle, Working, Complete, Warnings, Failed } state = Idle;
+        enum State { Idle, Working, Complete, Warnings, Failed, Previous } state = Idle;   // Previous: an earlier build, or none
         juce::String heading, detail;
         void set (State s, const juce::String& h, const juce::String& d) { state = s; heading = h; detail = d; repaint(); }
         void paint (juce::Graphics&) override;
     };
 
     Banner banner;
-    juce::TextButton bRun { "Run again" }, bOpen { "Open deliverables folder" }, bReport { "Open report" };
+    juce::TextButton bRun { "Build model" }, bOpen { "Open deliverables folder" }, bReport { "Open report" };
     juce::Label status;
     juce::TextEditor table;
     bool running = false;
+    bool buildOnShow = false, previousModel = false;
+    juce::File shownFor;                                    // the project the banner describes
 
     // Analogue stereo row: tolerance (0.5 - 5 % in 0.5 % steps), the seed of the stored variant, Re-roll.
     juce::Label analogLabel { {}, "Analogue stereo" }, seedLabel;

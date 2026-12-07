@@ -380,6 +380,7 @@ void SessionPage::toggleUse (int row)
         return;
     const auto& t = takes[(size_t) row];
     ctx.project.setTakeSelected (t.id, ! ctx.project.takeSelected (t.id, t.defaultSelected));   // saved in project.json
+    ctx.session.refreshSessionProbes();   // a newly ticked take may need a probe the loaded generation lacks
     refresh();
 }
 
@@ -766,9 +767,49 @@ void ResultsPage::Banner::paint (juce::Graphics& g)
     g.drawFittedText (detail, area, juce::Justification::topLeft, 2);
 }
 
+// Showing the page does not build: building takes minutes, and a resumed project is usually reopened to
+// record more. Only the Build model button, or the end of an automatic run (requestBuild), builds.
 void ResultsPage::onShow()
 {
-    runFinalize();
+    const bool build = std::exchange (buildOnShow, false);
+    if (running)
+        return;
+    if (build)
+    {
+        runFinalize();
+        return;
+    }
+    if (shownFor != ctx.project.dir())
+        showPrevious();
+}
+
+void ResultsPage::showPrevious()
+{
+    shownFor = ctx.project.dir();
+    const auto summary = ctx.project.deliverablesDir().getChildFile ("summary.json");
+    const auto sv = ctx.project.isOpen() ? juce::JSON::parse (summary) : juce::var();
+    previousModel = sv.isObject() && (bool) sv["export"]["ok"];
+    if (previousModel)
+    {
+        banner.set (Banner::Previous, "Model built earlier",
+                    "Built " + summary.getLastModificationTime().toString (true, true, false)
+                    + ". Press Build model to rebuild it from the current takes (several minutes).");
+        status.setText ("Showing the last build. The deliverables are in " + ctx.project.deliverablesDir().getFullPathName(),
+                        juce::dontSendNotification);
+        showSummary();
+    }
+    else
+    {
+        banner.set (Banner::Previous, "No model built yet",
+                    "Press Build model when the takes are done. Building takes several minutes.");
+        status.setText ({}, juce::dontSendNotification);
+        table.setText ({}, false);
+    }
+    bOpen.setEnabled (ctx.project.isOpen() && ctx.project.deliverablesDir().isDirectory());
+    bReport.setEnabled (ctx.project.isOpen() && reportFile().existsAsFile());
+    refreshAnalog();
+    if (ctx.stateChanged)
+        ctx.stateChanged();
 }
 
 void ResultsPage::runFinalize()
@@ -776,6 +817,8 @@ void ResultsPage::runFinalize()
     if (running || ! ctx.project.isOpen())
         return;
     running = true;
+    shownFor = ctx.project.dir();
+    previousModel = false;
     bRun.setEnabled (false);
     bReport.setEnabled (false);
     refreshAnalog();
@@ -804,14 +847,14 @@ void ResultsPage::runFinalize()
                              const auto why = sv["export"]["reason"].toString();
                              banner.set (Banner::Failed, "The model could not be built",
                                          (why.isNotEmpty() ? "Reason: " + why + ". " : juce::String())
-                                         + "Go back to the Session page, finish the takes, then press Run again.");
+                                         + "Go back to the Session page, finish the takes, then press Build model.");
                              status.setText ("finalize finished with exit " + juce::String (code) + "; see the log.", juce::dontSendNotification);
                              showSummary();
                          }
                          else if (code != 0 && ! summary.existsAsFile())
                          {
                              banner.set (Banner::Failed, "The model could not be built",
-                                         "finalize failed (exit " + juce::String (code) + "). See the log, fix the takes it names, then press Run again.");
+                                         "finalize failed (exit " + juce::String (code) + "). See the log, fix the takes it names, then press Build model.");
                              status.setText ("finalize failed (exit " + juce::String (code) + "); see the log.", juce::dontSendNotification);
                          }
                          else

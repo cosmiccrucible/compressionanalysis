@@ -25,9 +25,9 @@ void SessionController::startAuto()
 {
     if (autoOn || deps.plugin == nullptr)
         return;
-    // A failed phase-2 generation is retried on every Start once the references are done.
-    if (phase2 == Phase2::Failed || phase2 == Phase2::None)
-        refreshSessionProbes();
+    // A failed phase-2 generation is retried on every Start once the references are done, and a ready
+    // one is checked against the plan (a take ticked since may need a probe it lacks).
+    refreshSessionProbes();
     forced.clear();
     autoList.clear();
     for (auto& t : thePlan.takes)

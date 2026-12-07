@@ -18,7 +18,7 @@ private:
     void showPage (int index);
     void refreshNav();
     int neighbour (int from, int dir) const;   // next / previous page that is not skipped, or -1
-    void jumpToFirstIncomplete();
+    void jumpOnResume();                       // a resumed project: the Unit page or an earlier page not done
     bool canGoTo (int index) const;            // a step tab may be clicked: back to any page, forward past done pages
     void goTo (int index);
     static constexpr int kUnitPage = 3;        // the questionnaire: replans and asks about retakes when left forward

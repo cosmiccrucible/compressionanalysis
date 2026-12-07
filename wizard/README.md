@@ -32,8 +32,8 @@ Exe: `scratch\build-wizard\CompLensWizard_artefacts\Release\CompLensWizard.exe`
 ## The guided flow
 
 Back / Next bar and a step indicator on every page; each page says what to do now. Next is enabled only
-when the page's work is done. Back never deletes data. Opening an existing project jumps to the first
-incomplete page.
+when the page's work is done. Back never deletes data. Opening an existing project lands on the Unit page
+(or an earlier page that is not done), never on Results.
 
 1. **Project** - choose or create the project folder (an existing `project.json` resumes; "Resume <last>").
 2. **Source** - Hardware or Plugin. Plugin: filtered list (Name / Vendor / Format = VST3 or CLAP) from the
@@ -56,7 +56,9 @@ incomplete page.
      settings (compressor "out" = bypass on), calibration render, threshold search (up to 8 renders toward
      about 10 dB GR, each step logged), render, `take.json` + `settings.json` (with the achieved parameter
      texts), analysis. A failed take is marked and the run continues.
-8. **Results** - waits for the analyses, runs `complens finalize`, shows `summary.json`, opens `deliverables\`.
+8. **Results** - shows the last build's `summary.json`. **Build model** waits for the analyses, runs
+   `complens finalize` and opens `deliverables\`; showing the page never builds by itself, except at the end
+   of an automatic plugin run.
 
 The gear button (Settings) holds the Python path and the compressor-lab folder. The engine is checked at
 start; only a red banner appears if it fails. "Preparing probe files..." shows while the library for the

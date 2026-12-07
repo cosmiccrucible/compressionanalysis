@@ -673,9 +673,18 @@ bool SessionController::resolveProbe (const PlanTake& t, ProbeInfo& out, juce::S
 
 void SessionController::refreshSessionProbes()
 {
-    if (! referenceDone() || phase2 == Phase2::Running || phase2 == Phase2::Ready)
+    if (! referenceDone() || phase2 == Phase2::Running)
         return;
     juce::String err;
+    if (phase2 == Phase2::Ready)
+    {
+        // A replan or a newly ticked take can need probes the loaded generation lacks (one made before
+        // Revision 8 has no hysteresis / detector / stereo link probe): check again, make a new one if so.
+        if (loadSessionLibs (err))
+            return;
+        log ("The phase-2 probes no longer cover the plan (" + err + "); generating a new set.");
+        phase2 = Phase2::None;
+    }
     if (loadSessionLibs (err))
     {
         phase2 = Phase2::Ready;
@@ -773,6 +782,14 @@ void SessionController::invalidatePhase2 (const PlanTake& ref)
 
 void SessionController::phase2BecameReady()
 {
+    // Takes that failed only because their probe was missing from the old generation can run now.
+    for (auto& t : thePlan.takes)
+        if (t.phase >= 2 && status (t) == TakeStatus::Failed && ! hasRecording (t)
+            && deps.project->takeMessage (t.id).endsWith ("is not in the library"))
+        {
+            deps.project->setTakeStatus (t.id, TakeStatus::Pending, {});
+            failures.erase (t.id);
+        }
     auto list = std::move (deferredAnalysis);
     deferredAnalysis.clear();
     for (auto& id : list)
@@ -891,6 +908,15 @@ void SessionController::queueAnalysis (const PlanTake& t)
     ProbeInfo probe;
     juce::String err;
     const auto dir = P.takeDir (t);
+    if (t.phase >= 2 && phase2 != Phase2::Ready)
+    {
+        // The phase-2 probes are being (re)generated: analyse when they are ready (phase2BecameReady).
+        P.setTakeStatus (t.id, TakeStatus::Analysing, "waiting for the phase-2 probes");
+        if (std::find (deferredAnalysis.begin(), deferredAnalysis.end(), t.id) == deferredAnalysis.end())
+            deferredAnalysis.push_back (t.id);
+        changed();
+        return;
+    }
     if (! resolveProbe (t, probe, err))
     {
         P.setTakeStatus (t.id, TakeStatus::Failed, err);

@@ -61,18 +61,21 @@ MainComponent::MainComponent()
     ctx.busyChanged = [this] { refreshNav(); };
     ctx.closeEditors = [this] { source.closeEditor(); };
     ctx.openEditor = [this] { source.openEditor(); };
-    ctx.showResults = [this] { showPage (7); };
+    ctx.showResults = [this] { results.requestBuild(); showPage (7); };   // an automatic run finished: build
     ctx.projectChanged = [this]
     {
         if (ctx.usePlugin() && ctx.plugin != nullptr)
             source.openEditor();
         session.projectOpened();
+        if (! results.isBusy())
+            results.showPrevious();   // the Results step shows done when this project has a built model
         // A new project starts with the default source (hardware) and an open audio device, so Source and
-        // Audio already count as done: land on Source so the user picks it. A resumed project resumes.
+        // Audio already count as done: land on Source so the user picks it. A resumed project opens
+        // on the Unit page (or an earlier page that is not done), never on Results.
         if (! ctx.project.existedOnOpen())
             showPage (1);
         else
-            jumpToFirstIncomplete();
+            jumpOnResume();
     };
 
     bBack.onClick = [this] { const int p = neighbour (current, -1); if (p >= 0) showPage (p); };
@@ -170,15 +173,17 @@ void MainComponent::mouseUp (const juce::MouseEvent& e)
             goTo (i);
 }
 
-void MainComponent::jumpToFirstIncomplete()
+// A resumed project is usually reopened to record more: land on the Unit page, or on an earlier page that
+// is not done (Source when the plugin was not restored, Audio when the device is missing).
+void MainComponent::jumpOnResume()
 {
     int target = 0;
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i <= kUnitPage; ++i)
     {
         if (pages[i]->isSkipped())
             continue;
         target = i;
-        if (i == 7 || ! pages[i]->isDone())
+        if (! pages[i]->isDone())
             break;
     }
     showPage (target);
