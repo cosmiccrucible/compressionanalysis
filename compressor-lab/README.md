@@ -39,6 +39,12 @@ for iteration; use the full probe for a final model.
 CompLens needs Python 3.10 or newer and numpy. No scipy, matplotlib, soundfile,
 or plugin host is required.
 
+Optional speed-up: `pip install numba` (or `pip install -e .[fast]`) compiles the audio-rate
+compressor loop, about 20x faster (the first call in a process spends a few seconds compiling; the
+result is cached on disk). Without numba, or with the environment variable `COMPLENS_NUMBA=0`,
+the same loop runs in pure Python with identical results; the wizard works either way and does not
+need a GPU.
+
 ```powershell
 cd compressor-lab
 python -m complens --help

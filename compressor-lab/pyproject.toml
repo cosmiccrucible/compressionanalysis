@@ -12,6 +12,7 @@ dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
 vst = ["pedalboard>=0.9"]
+fast = ["numba>=0.60"]
 
 [project.scripts]
 complens = "complens.cli:main"

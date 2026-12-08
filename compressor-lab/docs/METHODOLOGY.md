@@ -923,10 +923,21 @@ input -> optional input gain
 ```
 
 The feedback variant uses the previous output sample as the detector source.
+
 This is a one-sample-delay approximation of an analogue feedback loop. At audio
 rates it is stable for normal compressor ratios and captures the static and
 dynamic behaviour well. For very high ratios and very short attacks, a
 higher-order loop solution may be needed.
+
+The per-sample loop of `UniversalCompressor` (linked, no external sidechain, up to 2 channels)
+runs as a numba-compiled kernel (`complens/model_numba.py`) when numba is installed, about 20x
+faster than the Python loop (`_process_fast_py` in `model.py`, the fallback). The kernel
+reproduces the Python loop operation for operation in float64 and the parity tests
+(`tests/test_model_numba.py`) require out and GR to agree to 1e-9 (in practice bit-identical).
+Every parameter combination is compiled; none is left on the Python path. The Python loop runs
+when numba is missing, when `COMPLENS_NUMBA=0`, or after any numba failure (logged once through
+`warnings`; the process then stays on Python). Multi-channel (3+) and external-sidechain
+rendering always use the Python loop.
 
 Validation renders the fitted model over the original probe and compares it with
 the measured output:

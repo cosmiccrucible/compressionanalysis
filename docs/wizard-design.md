@@ -85,7 +85,10 @@ every take to measure the loop delay and drift.
 1. Download a pinned `uv` binary and create the engine venv with a pinned
    Python.
 2. Install `complens` and its pinned requirements from a lock file shipped
-   with the app.
+   with the app. Then install the optional `fast` extra (numba) as a separate,
+   best-effort step: without it the audio-rate compressor loop runs in pure
+   Python (about 20x slower, same results), so a failed numba install must not
+   fail the bootstrap.
 3. GPU probe: check `nvidia-smi` and the driver version, then install torch
    cu128 (or the matching build). With no NVIDIA GPU, install torch CPU. Run a
    short fitter self-test on both devices and store the result.

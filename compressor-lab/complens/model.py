@@ -1066,7 +1066,21 @@ class UniversalCompressor:
 
     def _process_fast(self, x: np.ndarray,
                       record_gr: bool) -> tuple[np.ndarray, Optional[np.ndarray]]:
-        """Scalar inner loop for the common linked, no-external-sidechain case."""
+        """Linked, no-external-sidechain case with 2 or fewer channels.
+
+        Runs the numba kernel (complens/model_numba.py) when numba is installed and
+        COMPLENS_NUMBA is not "0"; otherwise, or after any numba failure, the Python loop.
+        """
+        from . import model_numba
+        if model_numba.enabled():
+            res = model_numba.try_process(self, x, record_gr)
+            if res is not None:
+                return res
+        return self._process_fast_py(x, record_gr)
+
+    def _process_fast_py(self, x: np.ndarray,
+                         record_gr: bool) -> tuple[np.ndarray, Optional[np.ndarray]]:
+        """Scalar inner loop for the common linked, no-external-sidechain case (pure Python)."""
         p = self.p
         n, ch = x.shape
         out = np.empty_like(x)
