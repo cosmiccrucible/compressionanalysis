@@ -372,6 +372,18 @@ def load_library(path: Path | str) -> dict[str, Any]:
 # these probes changes again, give it a new folder name too (e.g. main_v5).
 LIBRARY_DIRS = {"main": "main_v4", "main_long": "main_long_v4", "dynamics_generic": "dynamics_generic_v5"}
 
+# The library version in which each probe's content last changed (absent: 1, never changed), with what
+# changed and whether a take recorded before it is worth re-recording. The wizard's copy is
+# ProbeLibrary::revisionOf (wizard/Source/ProbeLibrary.cpp); it offers retakes of takes recorded with an
+# older version when a project is opened. Update both with LIBRARY_VERSION (tests/test_wizard_engine.py
+# checks they agree).
+PROBE_REVISIONS: dict[str, tuple[int, str, bool]] = {
+    "main": (4, "the top steps of the level sweeps clipped at full scale", False),
+    "main_long": (4, "the top steps of the level sweeps clipped at full scale", False),
+    "dynamics_generic": (5, "adds the partial-release ladder that tells feedback from feed-forward", True),
+    "dynamics": (5, "adds the partial-release ladder that tells feedback from feed-forward", True),
+}
+
 
 def _library_complete(out: Path, sr: int) -> bool:
     lj = out / "library.json"
@@ -2502,27 +2514,53 @@ def _closed_loop_record(project: Path, tid: str, rep: dict[str, Any], topology: 
     "full_samples", ...}`` of the fitted model of a dynamics take run free (audio rate, its own topology)
     against the measured GR (``opto_fit.closed_loop_validation``; the partial / full figures are the
     partial-release and full-release windows of the trace); ``{"error"}`` when it cannot be evaluated.
-    Cached (keyed with CLOSED_LOOP_CODE)."""
+    The validated model is the take's gated fit in this topology (:func:`validation_model`: the memory model
+    when the gate passes, else the plain fit of the gate), scored as topology evidence; it can differ from
+    the shipped release block (see :func:`validation_model`); ``"validated"`` names it ("memory" |
+    "plain:<name>"). Cached (keyed with CLOSED_LOOP_CODE and the validated model's signature)."""
     try:
         tr, _, info = opto_torch.build_project_trace(project, tid, None, topology)
-        model = rep["model"]
-        parts = [_model_sig(model), info["cache_key"], info.get("topology"), "closed_loop", CLOSED_LOOP_CODE]
+        model, label = validation_model(rep)
+        parts = [_model_sig(model), label, info["cache_key"], info.get("topology"), "closed_loop", CLOSED_LOOP_CODE]
         res, _ = _rev8_cached(project, "closedloop", parts, refit,
-                              lambda: opto_torch.of.closed_loop_validation(model, tr, info["probe_wav"]),
-                              log, f"closed-loop validation {tid} ({info.get('topology')})")
+                              lambda: dict(opto_torch.of.closed_loop_validation(model, tr, info["probe_wav"]),
+                                           validated=label),
+                              log, f"closed-loop validation {tid} ({info.get('topology')}, {label})")
         return res
     except Exception as exc:  # noqa: BLE001 - the decision then has no data for this take
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
-CLOSED_LOOP_CODE = "cl-partial-2"  # bump when closed_loop_validation changes (cl-units-1: the units fix of
-                                    # Revision 10 QC; cl-partial-2: partial / full release figures)
+def validation_model(rep: dict[str, Any]) -> tuple[Any, str]:
+    """``(model, label)`` of the fit that the topology decision validates: the take's gated fit in this
+    topology, scored as topology evidence. It is the shipped release except when the gate fails and the
+    reference take has the same behaviour: ``assemble_release_behaviours`` then ships the reference model's
+    release block instead of the take's plain fit. The memory model (``rep["model"]``, label "memory") when the finalize gate
+    (:func:`gate_memory_fit`) passes; otherwise the gate's plain fit, built like the delivered release
+    block (``_plain_block`` of ``rep["plain"][name]["params"]``, applied to the fitted model by
+    ``model._resolve_block``, the function ``behaviour_params`` renders a behaviour block with), label
+    "plain:<name>". Without a plain fit the memory model is all there is (label "memory")."""
+    from .model import _resolve_block
+    model = rep["model"]
+    gate = gate_memory_fit(rep)
+    if gate["passed"] or not gate.get("plain"):
+        return model, "memory"
+    name = gate["plain"]
+    return _resolve_block(model, _plain_block(rep["plain"][name]["params"])), f"plain:{name}"
+
+
+CLOSED_LOOP_CODE = "cl-plain-3"  # bump when closed_loop_validation changes (cl-units-1: the units fix of
+                                   # Revision 10 QC; cl-partial-2: partial / full release figures; cl-plain-3:
+                                   # the model that would ship is validated, and the per-carrier dynamics trace)
 TOPO_MIN_RELATIVE = 0.15        # the winner's closed-loop GR RMSE is at least 15 % lower ...
 TOPO_MIN_DB = 0.02              # ... and at least 0.02 dB lower than the other topology's (user, 2026-12-05:
                                 # 0.1 dB was almost never met when both fits are good); the held-out
                                 # closed-loop RMSE must also favour the winner when both topologies have one
 TOPO_PARTIAL_MIN_S = 4.0        # seconds (1 ms grid) of partial-release samples needed for them to decide ...
-TOPO_WHOLE_TOL_DB = 0.02        # ... provided the winner's whole-take RMSE is not worse by more than this
+TOPO_WHOLE_TOL_DB = 0.02        # ... provided the winner's whole-take RMSE is not worse by more than this and
+                                # its held-out RMSE is not worse at all (2026-12-08: on the synthetic opto
+                                # units the partial releases favour feed-forward by ~30 % whatever the truth,
+                                # and only the held-out figure disagrees on the feedback one)
                                 # (a feedback loop and a feed-forward compressor are the same machine while the
                                 # output stays above threshold; they differ on releases that end still
                                 # compressing, which the whole take dilutes, so those windows decide)
@@ -2588,7 +2626,8 @@ def decide_topology(declared: str, static_rmse: dict[str, Optional[float]],
     Declared: the declaration. Auto, first rule (partial release): when both topologies have partial-release
     GR RMSE figures over at least TOPO_PARTIAL_MIN_S (4 s) of samples, they decide with the thresholds below
     (TOPO_MIN_RELATIVE and TOPO_MIN_DB) provided the winner's whole-take closed-loop RMSE is not worse than
-    the other's by more than TOPO_WHOLE_TOL_DB; the whole take dilutes the few seconds that tell the
+    the other's by more than TOPO_WHOLE_TOL_DB and, when both topologies have a held-out figure, its
+    held-out RMSE is not worse than the other's; the whole take dilutes the few seconds that tell the
     topologies apart (they are equivalent while the output stays above threshold). Otherwise the whole-take
     rule: feedback when its closed-loop dynamics validation GR RMSE is at
     least TOPO_MIN_RELATIVE (15 %) and TOPO_MIN_DB (0.02 dB) lower than feed-forward's and, when both
@@ -2645,15 +2684,16 @@ def decide_topology(declared: str, static_rmse: dict[str, Optional[float]],
                     f"{pdb:.3f} dB ({prel * 100:.0f} %); whole-take FF {ff:.3f} dB, FB {fb:.3f} dB")
             if has_hop:
                 head += f", held-out FF {float(hop['feedforward']):.3f} dB, FB {float(hop['feedback']):.3f} dB"
-            if worse <= TOPO_WHOLE_TOL_DB + 1e-12 and ho_worse <= TOPO_WHOLE_TOL_DB + 1e-12:
+            if worse <= TOPO_WHOLE_TOL_DB + 1e-12 and ho_worse <= 1e-12:
                 out.update(value=pwin, source="detected", evidence="partial_release",
                            reason=head + f" (the winner is not worse by more than {TOPO_WHOLE_TOL_DB:g} dB "
-                                         "on either)")
+                                         "on the whole take, nor worse held-out)")
             else:
                 # the partial evidence points at pwin but the whole-take / held-out guard vetoes it: the
                 # evidence conflicts, so do not let the whole-take rule detect the other topology
-                out["reason"] = (head + f"; the whole-take or held-out RMSE is worse for {pwin} by more than "
-                                 f"{TOPO_WHOLE_TOL_DB:g} dB, so the evidence conflicts; feed-forward kept, "
+                out["reason"] = (head + f"; the whole-take RMSE is worse for {pwin} by more than "
+                                 f"{TOPO_WHOLE_TOL_DB:g} dB or its held-out RMSE is worse, so the evidence "
+                                 "conflicts; feed-forward kept, "
                                  "declare the topology to settle it." + pref_fb)
             return out
     ho = out["holdout_rmse"]

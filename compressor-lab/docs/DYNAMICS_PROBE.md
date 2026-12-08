@@ -313,11 +313,19 @@ process pool; the full run with `--workers 20` took about 15 minutes. Without
 workers it is several times longer. `--no-validate` skips the audio-rate checks,
 `--quick` is a smoke test.
 
-Data: one continuous 1 ms trace from the level reference to the last tail (every
-1 kHz segment: matrix cells with reference bursts and tails, gap test, train,
-steps, random sequence). GR is the 2 ms lock-in GR relative to the rested pilot
+Data: one continuous 1 ms trace from the level reference to the last tail (matrix cells with reference bursts and tails, gap test, train, steps, ladder,
+carrier cells, random sequence). GR is the lock-in GR relative to the rested pilot
 gain (alignment delay and g0 from the `analyze-dynamics` result), the input level
-is the lock-in carrier amplitude. The static GR for each level comes from the
+is the lock-in carrier amplitude (peak domain at every carrier). Every segment is read at its
+own `carrier_hz` (manifest metadata; the carrier cells at 100 Hz / 5 kHz and the pilot rests and
+tails around them), with that carrier's lock-in window (`lockin_window`: 20 ms at 100 Hz, 2 ms at
+1 kHz and 5 kHz) and its own rested gain `g0[carrier]` from the `analyze-dynamics` result, as the
+cell analysis does; a carrier without a g0 entry leaves its GR NaN (the cell analysis falls back to the 1 kHz g0 there;
+the trace drops those samples instead). The 5 ms excluded around a level change
+widens to half the lock-in window (10 ms at 100 Hz), also at a carrier change. (Before 2026-12-08
+the whole take was read at 1 kHz: the 100 Hz cells showed a level 14-17 dB low and a GR made of
+distortion harmonics, the 5 kHz cells read -120 dB / NaN; the trace cache carries `TRACE_CODE`,
+which makes such old traces and the fits cached under their key rebuild.) The static GR for each level comes from the
 session's main model (`model.target_gr`, peak domain = sine RMS + 3.01 dB, plus
 the detector's reading of a sine, `model.sine_detector_offset_db`). Because every
 segment is a constant level, the control-rate recursion has a closed form per

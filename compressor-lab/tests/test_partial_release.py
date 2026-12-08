@@ -237,10 +237,17 @@ class PartialDecisionTests(unittest.TestCase):
         self.assertEqual(d["partial_rmse"]["seconds"], 6.0)            # still reported
 
     def test_held_out_must_not_favour_the_other_topology(self):
-        """N2: the held-out RMSE joins the whole-take guard (within TOL: fine, beyond it: ambiguous)."""
-        d = we.decide_topology("auto", ST, dynp(0.512, 0.512, 0.40, 0.30, 6000, ho=(0.30, 0.31)))
+        """N2: the held-out RMSE joins the guard. Unlike the whole take it has no tolerance (2026-12-08:
+        fb_opto's partial releases favoured feed-forward by 30 % while held-out favoured feedback by
+        0.019 dB, inside the old 0.02 dB tolerance, and feed-forward was detected)."""
+        d = we.decide_topology("auto", ST, dynp(0.512, 0.512, 0.40, 0.30, 6000, ho=(0.31, 0.30)))
         self.assertEqual((d["value"], d["evidence"]), ("feedback", "partial_release"))
         self.assertIn("held-out", d["reason"])
+        # fb_opto's figures: partial FF 0.166 / FB 0.236, held-out FF 0.139 / FB 0.120 -> ambiguous
+        d = we.decide_topology("auto", ST, dynp(0.305, 0.300, 0.166, 0.236, 24750, ho=(0.139, 0.120)))
+        self.assertEqual((d["value"], d["source"], d["evidence"]), ("feedforward", "ambiguous", None))
+        d = we.decide_topology("auto", ST, dynp(0.512, 0.512, 0.40, 0.30, 6000, ho=(0.30, 0.31)))
+        self.assertEqual((d["value"], d["source"], d["evidence"]), ("feedforward", "ambiguous", None))
         d = we.decide_topology("auto", ST, dynp(0.512, 0.512, 0.40, 0.30, 6000, ho=(0.30, 0.35)))
         self.assertEqual((d["value"], d["source"], d["evidence"]), ("feedforward", "ambiguous", None))
         self.assertIn("held-out", d["reason"])

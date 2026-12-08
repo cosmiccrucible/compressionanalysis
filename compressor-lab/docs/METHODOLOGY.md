@@ -193,7 +193,12 @@ Finalize decides (summary.json `topology`):
   dynamic fit; both static RMSEs are still reported;
 * auto: both topologies are fitted (static, dynamics) and each fitted model is run free (audio
   rate, its own topology, the closed loop for feedback) against the measured GR of the dynamics
-  takes. Feedback is chosen when its validation GR RMSE is at least 15 % and at least 0.02 dB lower
+  takes. The model validated per topology is the take's gated fit, scored as topology evidence: the
+  memory model when its gate passes, else the model built from the gate's plain fit (this is the shipped
+  release except when the gate fails and the reference take has the same behaviour, where the reference
+  model's release block ships) (`wizard_engine.validation_model`,
+  recorded as `closed_loop.validated` = "memory" | "plain:<name>"; `CLOSED_LOOP_CODE` cl-plain-3).
+  Feedback is chosen when its validation GR RMSE is at least 15 % and at least 0.02 dB lower
   than feed-forward's and, when both topologies have a held-out figure, its held-out RMSE is lower
   too; feed-forward on the reverse rule. (The floor was 0.1 dB at first; on clean units both fits
   are within about 0.04-0.1 dB, so 0.1 dB could only be met when one topology failed badly. The
@@ -223,9 +228,10 @@ expected and shows as a smaller partial-window margin.
 
 `decide_topology`, auto: when both topologies have partial-release figures over at least
 `TOPO_PARTIAL_MIN_S` = 4 s of samples (1 ms grid), the partial-window margin decides with the same
-thresholds (15 % and 0.02 dB), provided the winner's whole-take closed-loop RMSE and, when both
-topologies have one, its held-out RMSE are not worse than the other's by more than
-`TOPO_WHOLE_TOL_DB` = 0.02 dB; the source is `detected`, `evidence` `partial_release` and the reason
+thresholds (15 % and 0.02 dB), provided the winner's whole-take closed-loop RMSE is not worse than the other's by more than
+`TOPO_WHOLE_TOL_DB` = 0.02 dB and, when both topologies have one, its held-out RMSE is not worse
+at all (on the synthetic opto units the partial releases favour feed-forward by about 30 % whatever
+the truth; only the held-out figure disagrees on the feedback one); the source is `detected`, `evidence` `partial_release` and the reason
 names the partial-release figures. When the partial margin clears the thresholds but that guard
 fails, the evidence conflicts: the result is `ambiguous` (feed-forward kept, `evidence` `None`) and
 the reason gives both the partial and the whole-take figures; the whole-take rule does not run. When

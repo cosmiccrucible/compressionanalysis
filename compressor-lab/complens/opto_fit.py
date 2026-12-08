@@ -56,6 +56,7 @@ SINE_CREST_DB = 20.0 * math.log10(math.sqrt(2.0))
 EXCLUDE_S = 0.005                   # around level transitions
 DECORRELATION_S = 0.05              # BIC effective sample spacing
 SILENCE_DB = -120.0
+TRACE_CODE = "tr-carrier-1"         # bump when the trace content changes (cache key / npz version token)
 EXCLUDED_KINDS = ("reference_tone", "initial_rest")
 SINE_KINDS = ("reference_tone", "initial_rest", "ref_burst", "ref_tail", "burst", "tail", "hard_burst",
               "pilot_gap", "probe_burst", "train_burst", "train_gap", "step_a", "step_b", "ladder_a", "ladder_b",
@@ -87,10 +88,26 @@ class Trace:
     seg_of: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int32))
     since_s: np.ndarray = field(default_factory=lambda: np.zeros(0))   # time since the last level change
     gr_unit: float = 1.0            # 1 - auto_makeup when ``gr`` is in gain-cell units (see to_cell_units)
+    carr: np.ndarray = field(default_factory=lambda: np.zeros(0))   # lock-in carrier (Hz) of every grid step
 
     @property
     def n(self) -> int:
         return int(self.gr.size)
+
+
+def _carrier_grid(manifest: dict[str, Any], t0: float, n: int) -> np.ndarray:
+    """Lock-in carrier (Hz) of every 1 ms grid step: the ``carrier_hz`` of the manifest segment (any kind,
+    pilot rests included) that covers it, the manifest carrier where a segment has none."""
+    carrier0 = float(manifest.get("carrier_hz", 1000.0))
+    segs = sorted(manifest["segments"], key=lambda q: q["start"])
+    carr = np.full(n, carrier0)
+    for k, sg in enumerate(segs):
+        a = int(round((float(sg["start"]) - t0) / DT))
+        b = int(round(((segs[k + 1]["start"] if k + 1 < len(segs) else sg["start"] + sg["duration"]) - t0) / DT))
+        a, b = max(a, 0), min(b, n)
+        if b > a:
+            carr[a:b] = float(sg.get("carrier_hz") or carrier0)
+    return carr
 
 
 def _segment_table(manifest: dict[str, Any]) -> list[dict[str, Any]]:
@@ -122,6 +139,33 @@ def _segment_table(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _lockin_run(gr: np.ndarray, level: np.ndarray, probe: np.ndarray, proc: np.ndarray, sr: int,
+                delay: int, carrier: float, w: int, g0: float, s_t0: int, step: int, ia: int, ib: int
+                ) -> None:
+    """Fill ``gr`` / ``level`` (grid indices ``ia:ib``) from the lock-in at ``carrier`` (window ``w`` samples,
+    rested gain ``g0``), in 40 s chunks with a window margin on each side."""
+    chunk = 40 * sr
+    s0 = s_t0 + ia * step
+    s_end = s_t0 + (ib - 1) * step + 1
+    while s0 < s_end:
+        s1 = min(s0 + chunk, s_end)
+        a0 = max(0, s0 - w)
+        a1 = min(probe.size, s1 + w)
+        ai = lockin_amp(probe[a0:a1], a0, carrier, sr, w)
+        ao = lockin_amp(_slice_aligned(proc, a0, a1, delay), a0, carrier, sr, w)
+        first = max(ia, (s0 - s_t0 + step - 1) // step)
+        idx = np.arange(first, ib)
+        pos = s_t0 + idx * step
+        sel = (pos >= s0) & (pos < s1)
+        idx, pos = idx[sel], pos[sel] - a0
+        aiv, aov = ai[pos], ao[pos]
+        ok = aiv > 1e-7
+        gdb = 20.0 * np.log10(np.maximum(aov, 1e-12) / np.maximum(aiv, 1e-12))
+        gr[idx[ok]] = -(gdb[ok] - g0)
+        level[idx[ok]] = 20.0 * np.log10(aiv[ok])
+        s0 = s1
+
+
 def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path] = None,
                 dynamics_analysis: Optional[str | Path] = None, *, probe_wav: Optional[str | Path] = None,
                 recorded_wav: Optional[str | Path] = None, manifest_path: Optional[str | Path] = None) -> Trace:
@@ -129,7 +173,11 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
 
     Uses the alignment delay and rested gain g0 stored in the ``analyze-dynamics``
     result (``02_dynamics/analysis/dynamics.json``), so GR is exactly what that
-    analysis reports, only continuous over the whole file.
+    analysis reports, only continuous over the whole file. Each segment is read at its own
+    ``carrier_hz`` (manifest metadata; default the manifest carrier) with that carrier's lock-in
+    window and rested gain ``analysis["g0"][carrier]``, as ``analyze_dynamics`` does per cell; a
+    carrier without a g0 entry leaves its GR NaN (``analyze_dynamics`` falls back to the 1 kHz g0 there; the
+    trace drops those samples instead). The level is the peak-domain amplitude at every carrier.
     """
     ddir = Path(session_dir) / "02_dynamics"
     manifest = json.loads((Path(manifest_path) if manifest_path else ddir / "dynamics.json").read_text(encoding="utf-8"))
@@ -140,7 +188,8 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
         if not apath.exists():
             apath = ddir / "analysis" / "dynamics.json"
     analysis = json.loads(apath.read_text(encoding="utf-8"))
-    g0_key = float(analysis["g0"][str(int(manifest.get("carrier_hz", 1000.0)))]["g0_db"])
+    carrier0 = float(manifest.get("carrier_hz", 1000.0))
+    g0_key = float(analysis["g0"][str(int(carrier0))]["g0_db"])
     sr = int(manifest["sample_rate"])
     step = sr * DT
     if abs(step - round(step)) > 1e-9:
@@ -150,6 +199,12 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
     t0 = float(table[0]["start"])
     s_t0 = int(round(t0 * sr))
     n = int(round((table[-1]["start"] - t0) / DT))
+    # every segment is read at its own carrier with that carrier's lock-in window and rested gain g0
+    # (the carrier cells of the dynamics probe sit at 100 Hz / 5 kHz; the pilot rests and tails around them too)
+    g0_tab = {k: float(v["g0_db"]) for k, v in analysis["g0"].items()}
+    g0_tab[str(int(carrier0))] = g0_key
+    g0_sig = ",".join(f"{k}:{g0_tab[k]:.9f}" for k in sorted(g0_tab, key=int))
+    carr = _carrier_grid(manifest, t0, n)
     cache = None
     if scratch is not None:
         Path(scratch).mkdir(parents=True, exist_ok=True)
@@ -157,8 +212,9 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
     if cache is not None and cache.exists():
         z = np.load(cache)
         gr, level = z["gr"], z["level"]
-        if gr.size != n or "g0" not in z.files or abs(float(z["g0"]) - g0_key) > 1e-9:
-            gr = level = None   # stale: other length, legacy cache without g0, or another rested gain
+        if (gr.size != n or "code" not in z.files or str(z["code"]) != TRACE_CODE
+                or "g0sig" not in z.files or str(z["g0sig"]) != g0_sig):
+            gr = level = None   # stale: other length / older trace code (single-carrier lock-in) / other rested gains
     else:
         gr = level = None
     if gr is None:
@@ -170,34 +226,18 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
         proc = np.ascontiguousarray(proc_all[:, 0])
         del probe_all, proc_all
         delay = int(analysis["alignment"]["delay_used_samples"])
-        g0 = float(analysis["g0"][str(int(manifest.get("carrier_hz", 1000.0)))]["g0_db"])
-        carrier = float(manifest.get("carrier_hz", 1000.0))
-        w = lockin_window(carrier, sr)
         gr = np.full(n, np.nan)
         level = np.full(n, SILENCE_DB)
-        chunk = 40 * sr
-        s_end = s_t0 + (n - 1) * step + 1
-        s0 = s_t0
-        while s0 < s_end:
-            s1 = min(s0 + chunk, s_end)
-            a0 = max(0, s0 - w)
-            a1 = min(probe.size, s1 + w)
-            ai = lockin_amp(probe[a0:a1], a0, carrier, sr, w)
-            ao = lockin_amp(_slice_aligned(proc, a0, a1, delay), a0, carrier, sr, w)
-            first = (s0 - s_t0 + step - 1) // step
-            idx = np.arange(first, n)
-            pos = s_t0 + idx * step
-            sel = (pos >= s0) & (pos < s1)
-            idx, pos = idx[sel], pos[sel] - a0
-            aiv, aov = ai[pos], ao[pos]
-            ok = aiv > 1e-7
-            gdb = 20.0 * np.log10(np.maximum(aov, 1e-12) / np.maximum(aiv, 1e-12))
-            gr[idx[ok]] = -(gdb[ok] - g0)
-            level[idx[ok]] = 20.0 * np.log10(aiv[ok])
-            s0 = s1
+        for c in sorted(set(carr.tolist())):
+            w = lockin_window(c, sr)
+            g0 = g0_tab.get(str(int(c)), float("nan"))      # no rested gain at this carrier: GR stays NaN
+            on = np.concatenate(([0], (carr == c).view(np.int8), [0]))
+            edges = np.flatnonzero(np.diff(on))
+            for ia, ib in zip(edges[0::2], edges[1::2]):    # contiguous runs of this carrier
+                _lockin_run(gr, level, probe, proc, sr, delay, c, w, g0, s_t0, step, int(ia), int(ib))
         del probe, proc
         if cache is not None:
-            np.savez_compressed(cache, gr=gr, level=level, g0=g0_key)
+            np.savez_compressed(cache, gr=gr, level=level, g0=g0_key, code=TRACE_CODE, g0sig=g0_sig)
 
     i0 = np.array([int(round((t["start"] - t0) / DT)) for t in table], dtype=np.int64)
     seg_n = np.diff(i0)
@@ -210,7 +250,8 @@ def build_trace(session_dir: str | Path, name: str, scratch: Optional[str | Path
     tr = Trace(name=name, t0_s=t0, gr=gr, level_db=level, seg_i0=seg_i0, seg_n=seg_n.astype(np.int64),
                seg_level=seg_level, seg_kind=[r["kind"] for r in rows],
                seg_cell=[r.get("cell") for r in rows], seg_group=[r.get("group") for r in rows],
-               seg_id=[r["id"] for r in rows], analysis=analysis, manifest=manifest)
+               seg_id=[r["id"] for r in rows], analysis=analysis, manifest=manifest,
+               carr=carr)
     _finish_masks(tr)
     return tr
 
@@ -237,6 +278,8 @@ def estimate_rest_offset_db(tr: Trace) -> dict[str, Any]:
         if tr.seg_group[k] not in ("matrix", "carrier", None):
             continue
         a, m = int(tr.seg_i0[k]), int(tr.seg_n[k])
+        if tr.carr.size == tr.n and abs(tr.carr[a + m - 1] - float(tr.manifest.get("carrier_hz", 1000.0))) > 1.0:
+            continue            # other carriers are read against their own g0 (write_rest_analysis corrects the main one)
         g = tr.gr[a + m - n_tail:a + m]
         g = g[np.isfinite(g)]
         if g.size:
@@ -304,12 +347,26 @@ def _finish_masks(tr: Trace) -> None:
     near = np.zeros(n, dtype=bool)
     ex = int(round(EXCLUDE_S / DT))
     last = np.zeros(n, dtype=np.int64)
+    sr = int(tr.manifest.get("sample_rate", 48000))
+    carr = tr.carr if tr.carr.size == n else None
+
+    def half_window(i: int) -> int:     # the lock-in window smears a transition by half its length (grid steps)
+        if carr is None:
+            return ex
+        w = max(lockin_window(float(carr[max(i - 1, 0)]), sr), lockin_window(float(carr[min(i, n - 1)]), sr))
+        return max(ex, int(math.ceil(w / 2.0 / sr / DT)))
+
     for k in range(len(tr.seg_i0)):
         prev = tr.seg_level[k - 1] if k > 0 else SILENCE_DB
         if abs(tr.seg_level[k] - prev) > 0.05:
             a = int(tr.seg_i0[k])
-            near[max(0, a - ex):a + ex] = True
+            e = half_window(a)
+            near[max(0, a - e):a + e] = True
             last[a] = a
+    if carr is not None:                # a carrier change (pilot rest at another carrier) smears the same way
+        for a in (np.flatnonzero(np.abs(np.diff(carr)) > 1.0) + 1).tolist():
+            e = half_window(a)
+            near[max(0, a - e):a + e] = True
     tr.since_s = (np.arange(n) - np.maximum.accumulate(last)) * DT
     valid &= ~near
     kinds = np.array(tr.seg_kind)[seg_of]

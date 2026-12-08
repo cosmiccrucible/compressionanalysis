@@ -1185,12 +1185,14 @@ def reference_static_model(project: Path, mode: Optional[str] = None) -> tuple[P
     return fb, None
 
 
-def trace_cache_key(take_dir: Path, manifest: Path, analysis: Optional[Path] = None) -> str:
+def trace_cache_key(take_dir: Path, manifest: Path, analysis: Optional[Path] = None, code: str = "") -> str:
     """Cache key of a take's traces: recorded.wav size + mtime, the hash of the probe manifest and (when
-    given) of the take's analysis json (its alignment and rested gain define the trace)."""
+    given) of the take's analysis json (its alignment and rested gain define the trace). ``code`` is a
+    version token of the trace construction (``opto_fit.TRACE_CODE`` for the dynamics trace): bumping it
+    makes older cached traces, and the fits cached under the key, rebuild."""
     import hashlib
     st = (Path(take_dir) / "recorded.wav").stat()
-    h = hashlib.sha1(f"{st.st_size}:{st.st_mtime_ns}:".encode())
+    h = hashlib.sha1(f"{st.st_size}:{st.st_mtime_ns}:{code}:".encode())
     h.update(Path(manifest).read_bytes())
     if analysis is not None and Path(analysis).exists():
         h.update(Path(analysis).read_bytes())
@@ -1230,7 +1232,7 @@ def build_project_trace(project: str | Path, take_id: str, scratch: Optional[str
     wav / manifest named in ``take.json`` (the reduced dynamics probe, ``session_probes/gen_N/``;
     paths are re-rooted by ``wizard_engine.resolve_take_path``); the static curve is the reference
     take's ``analysis/model.json`` (the take of the dynamics take's mode). The 1 ms trace is cached in
-    ``scratch`` (default ``<project>/cache``) under take id + recorded.wav size/mtime + manifest hash."""
+    ``scratch`` (default ``<project>/cache``) under take id + recorded.wav size/mtime + manifest hash + the trace code version."""
     project = Path(project)
     take_dir = resolve_project_take(project, take_id)
     tj = _read_json(take_dir / "take.json")
@@ -1248,7 +1250,7 @@ def build_project_trace(project: str | Path, take_id: str, scratch: Optional[str
     model_path, ref_id = reference_static_model(project, mode)
     static = static_for_topology(model_path, of._static_for(model_path), topology)
     cache = Path(scratch) if scratch is not None else project / "cache"
-    key = trace_cache_key(take_dir, manifest, analysis)
+    key = trace_cache_key(take_dir, manifest, analysis, of.TRACE_CODE)
     name = _cache_name(cache, "trace", str(tj.get("id") or take_dir.name), key)
     tr = of.build_trace(project, name, cache, dynamics_analysis=analysis, probe_wav=probe,
                         recorded_wav=recorded, manifest_path=manifest)
