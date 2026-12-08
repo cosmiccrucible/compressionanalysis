@@ -55,6 +55,16 @@ bool ProbeLibrary::hasAll (const juce::StringArray& ids) const
     return true;
 }
 
+// Mirrors wizard_engine.PROBE_REVISIONS: update both together with kLibraryVersion.
+ProbeRevision ProbeLibrary::revisionOf (const juce::String& probeId)
+{
+    if (probeId == "main" || probeId == "main_long")
+        return { 4, "the top steps of the level sweeps clipped at full scale", false };
+    if (probeId == "dynamics_generic" || probeId == "dynamics")
+        return { 5, "adds the partial-release ladder that tells feedback from feed-forward", true };
+    return { 1, "", false };
+}
+
 bool ProbeLibrary::isWritable (const juce::File& dir)
 {
     if (! dir.createDirectory())

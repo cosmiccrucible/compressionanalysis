@@ -111,6 +111,97 @@ void SessionController::resetMismatched()
     changed();
 }
 
+// The library version a recording was made with: take.json's library_version (missing = 1). A phase-2 take
+// was recorded with a probe of a session generation, which can be older than the static library: its
+// library.json (parent of the <kind> folder of probe_wav) is the truth, so the smaller of the two counts.
+static int recordedProbeVersion (const juce::var& takeJson)
+{
+    int v = takeJson.hasProperty ("library_version") ? juce::jmax (1, (int) takeJson["library_version"]) : 1;
+    if ((int) takeJson["phase"] >= 2)
+    {
+        const auto wavPath = takeJson["probe_wav"].toString();
+        if (wavPath.isNotEmpty())
+        {
+            const auto genLib = juce::JSON::parse (juce::File (wavPath).getParentDirectory().getParentDirectory().getChildFile ("library.json"));
+            if (genLib.isObject() && genLib.hasProperty ("library_version"))
+                v = juce::jmin (v, juce::jmax (1, (int) genLib["library_version"]));   // missing / 0 counts as 1
+        }
+    }
+    return v;
+}
+
+std::vector<SessionController::OutdatedTake> SessionController::outdatedTakes() const
+{
+    std::vector<OutdatedTake> out;
+    if (deps.project == nullptr)
+        return out;
+    auto& P = *deps.project;
+    for (auto& t : thePlan.takes)
+    {
+        if (! isActive (t) || ! hasRecording (t))
+            continue;
+        const auto st = P.takeStatus (t.id);
+        if (st != TakeStatus::Done && st != TakeStatus::Failed && st != TakeStatus::Analysing)
+            continue;   // Pending is queued already
+        const auto rev = ProbeLibrary::revisionOf (t.probe);
+        const auto tj = juce::JSON::parse (P.takeDir (t).getChildFile ("take.json"));
+        if (! tj.isObject())
+            continue;
+        const int rec = recordedProbeVersion (tj);
+        if (rec >= rev.version)
+            continue;
+        OutdatedTake o;
+        o.id = t.id;
+        o.recordedVersion = rec;
+        o.neededVersion = rev.version;
+        o.change = rev.change;
+        o.reference = t.reference;
+        o.recommended = rev.recommended && ! t.reference;
+        out.push_back (o);
+    }
+    return out;
+}
+
+void SessionController::queueRetakes (const std::vector<juce::String>& ids)
+{
+    auto& P = *deps.project;
+    for (auto& id : ids)
+    {
+        const auto* t = thePlan.find (id);
+        if (t == nullptr || P.takeStatus (id) == TakeStatus::Running)
+            continue;
+        bumpTake (id);
+        deferredAnalysis.erase (std::remove (deferredAnalysis.begin(), deferredAnalysis.end(), id), deferredAnalysis.end());
+        P.setTakeStatus (id, TakeStatus::Pending, "retake required (probe updated)");
+        failures.erase (id);
+        log ("Take " + id + ": retake required, its probe '" + t->probe + "' was updated after it was recorded.");
+    }
+    // refreshSessionProbes() does nothing while a reference is not Done, so the loaded generation would stay in use.
+    // Forget it when it cannot serve a queued take, or when a reference is queued (its probes come from the old
+    // reference): canStart then waits for the reference / a new generation. Done takes alone never get here.
+    if (phase2 == Phase2::Ready)
+    {
+        bool refQueued = false;
+        for (auto& id : ids)
+            if (const auto* t = thePlan.find (id))
+                refQueued = refQueued || t->reference;
+        juce::String err;
+        if (refQueued)
+        {
+            phase2 = Phase2::None;
+            log ("A reference take is queued for retake: the phase-2 probes wait for it.");
+        }
+        else if (! loadSessionLibs (err))
+        {
+            phase2 = Phase2::None;
+            log ("The phase-2 probes can no longer be used (" + err + ").");
+        }
+    }
+    rebuildAutoList();
+    refreshSessionProbes();
+    changed();
+}
+
 // Another project was opened or created: nothing of the previous project's plan may remain.
 void SessionController::clearPlan()
 {
@@ -744,6 +835,17 @@ bool SessionController::loadSessionLibs (juce::String& err)
                 && lib.find (t.probe) == nullptr)
             {
                 err = "the phase-2 probes lack '" + t.probe + "' (made before this plan)";
+                sessionLibs.clear();
+                return false;
+            }
+        // A generation older than a probe's last change cannot serve a take that is still to be recorded.
+        // Done takes alone never force a new generation.
+        for (auto& t : thePlan.takes)
+            if (t.phase >= 2 && isActive (t) && modeSlug (t.mode) == slug
+                && (status (t) == TakeStatus::Pending || status (t) == TakeStatus::Failed)
+                && juce::jmax (1, lib.libraryVersion()) < ProbeLibrary::revisionOf (t.probe).version)
+            {
+                err = "the phase-2 probes predate the " + t.probe + " update";
                 sessionLibs.clear();
                 return false;
             }

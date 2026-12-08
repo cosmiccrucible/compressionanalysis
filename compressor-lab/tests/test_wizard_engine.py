@@ -989,5 +989,34 @@ class BypassAndProjectTests(unittest.TestCase):
         self.assertEqual(rc, 1)
 
 
+class ProbeRevisionSyncTests(unittest.TestCase):
+    """The wizard's copies (ProbeLibrary.h kLibraryVersion, ProbeLibrary::revisionOf) agree with the engine."""
+    SRC = Path(__file__).resolve().parents[2] / "wizard" / "Source"
+
+    def test_library_version_matches(self):
+        import re
+        h = (self.SRC / "ProbeLibrary.h").read_text(encoding="utf-8")
+        m = re.search(r"kLibraryVersion\s*=\s*(\d+)", h)
+        self.assertIsNotNone(m)
+        self.assertEqual(int(m.group(1)), we.LIBRARY_VERSION)
+
+    def test_revision_table_matches(self):
+        import re
+        cpp = (self.SRC / "ProbeLibrary.cpp").read_text(encoding="utf-8")
+        body = cpp[cpp.index("ProbeLibrary::revisionOf"):]
+        body = body[:body.index("return { 1,")]
+        table = {}
+        for ids, ver, change, rec in re.findall(
+                r'if \(([^)]*)\)\s*return \{ (\d+), "([^"]*)", (true|false) \};', body):
+            for pid in re.findall(r'"([^"]+)"', ids):
+                table[pid] = (int(ver), change, rec == "true")
+        self.assertEqual(table, we.PROBE_REVISIONS)
+        for pid, (ver, _, _) in we.PROBE_REVISIONS.items():
+            self.assertLessEqual(ver, we.LIBRARY_VERSION, pid)
+            # a changed library probe lives in a versioned folder so old takes keep their file
+            if pid in we.LIBRARY_DIRS:
+                self.assertTrue(we.LIBRARY_DIRS[pid].endswith(f"_v{ver}"), pid)
+
+
 if __name__ == "__main__":
     unittest.main()

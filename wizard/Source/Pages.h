@@ -86,6 +86,9 @@ struct AppContext
     bool stereoIo() const;               // the stereo link take can be recorded (plan request flag)
     void applyChannelDefault();          // plugin: Channels follows the bus layout unless the user set it
     bool planUpToDate() const;
+    // After an existing project opened: when recorded takes used a probe that changed since, asks once per
+    // library version whether to update the plan and queue retakes. Does nothing unless the session is idle.
+    void askAboutOutdatedProbes();
     juce::File loopDir() const { return project.loopDir(); }
 
 private:

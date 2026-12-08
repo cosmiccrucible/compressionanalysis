@@ -614,9 +614,9 @@ Problem. The LA-3A plugin (an output-driven opto design) is fitted as feed-forwa
      `partial_rms_db` / `partial_samples` (ladder holds, `step_down`'s step B, random drops that end
      compressing) and `full_rms_db` / `full_samples` (the full releases). In auto, when both
      topologies have at least 4 s of partial-release samples (`TOPO_PARTIAL_MIN_S`) the partial
-     margin decides with the same thresholds (15 %, 0.02 dB) provided the winner's whole-take and
-     (when both topologies have one) held-out RMSE are not worse by more than 0.02 dB
-     (`TOPO_WHOLE_TOL_DB`); source `detected`, `evidence` `partial_release`. If the partial margin
+     margin decides with the same thresholds (15 %, 0.02 dB) provided the winner's whole-take RMSE
+     is not worse by more than 0.02 dB (`TOPO_WHOLE_TOL_DB`) and (when both topologies have one)
+     its held-out RMSE is not worse at all; source `detected`, `evidence` `partial_release`. If the partial margin
      clears the thresholds but that guard fails the result is `ambiguous` (feed-forward kept) with
      both sets of figures in the reason; the whole-take rule does not then detect the other
      topology. If the partial margin does not clear the thresholds the whole-take rule applies
@@ -647,3 +647,10 @@ Problem. The LA-3A plugin (an output-driven opto design) is fitted as feed-forwa
      - finalize with `feedback` declared, and with `auto`;
      - report FF vs FB closed-loop errors and the decision.
    - **Gates:** full suite, app build with 0 warnings, session and scenario selftests.
+
+## Outdated probes on project open (2026-12-08)
+
+- A take's `take.json` records the probe id and `library_version` (missing or 0 = 1). `ProbeLibrary::revisionOf (id)` (mirrors `wizard_engine.PROBE_REVISIONS`) gives the library version in which a probe's content last changed: `main` / `main_long` 4 (the top sweep steps clipped), `dynamics_generic` / `dynamics` 5 (partial-release ladder). A phase-2 take also has the version of its probe generation (`gen_N/.../library.json`); the smaller of the two counts.
+- `SessionController::outdatedTakes()` lists active takes with a recording (Done, Failed or Analysing, not Pending) whose recorded version is below the probe's revision. References are never "recommended" (re-recording one re-records every phase-2 take of its mode).
+- When an existing project opens and the session is idle, the wizard asks once per library version (`project.json` `probe_update_asked`) whether to update the plan and queue retakes. The message lists every outdated take in three groups: Recommended (`dynamics`), Optional (other non-reference takes, e.g. `main` takes recorded with the clipped sweep; retaking them affects no other take) and References (with the number of phase-2 takes each re-records). Buttons: "Update plan, queue recommended", "Also re-record the optional takes" (all three groups), "Not now"; with no recommended take an OK/Cancel "Re-record them" (optional + references). Every async step checks that the same project is still open. On yes it re-runs the plan, then `queueRetakes` marks only those takes Pending "retake required (probe updated)". Their recordings stay until the retake replaces them; every other take keeps its status.
+- `loadSessionLibs` rejects a probe generation older than the revision of a phase-2 take that is still Pending or Failed ("the phase-2 probes predate the <probe> update"), so `refreshSessionProbes` makes a new `gen_N`. Done takes alone never trigger it. `queueRetakes` also drops a Ready generation at once when a reference is queued (phase-2 takes then wait for the reference, as after any reference retake) or when the loaded generation cannot serve a queued take; the old generation stays while a take.json points into it. Scenario `i` of `--selftest-scenarios` covers this.

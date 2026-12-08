@@ -16,6 +16,14 @@ namespace wizard
         double durationS = 0.0;
     };
 
+    // The library version in which a probe's content last changed (1 = never), and why.
+    struct ProbeRevision
+    {
+        int version = 1;
+        const char* change = "";
+        bool recommended = false;   // worth re-recording; false = optional (e.g. a reference, which cascades)
+    };
+
     class ProbeLibrary
     {
     public:
@@ -33,6 +41,9 @@ namespace wizard
 
         // Phase-1 ids the wizard needs.
         static constexpr int kLibraryVersion = 5;   // complens wizard_engine.LIBRARY_VERSION
+
+        // Revision table; mirrors wizard_engine.PROBE_REVISIONS, update together with kLibraryVersion.
+        static ProbeRevision revisionOf (const juce::String& probeId);
 
         static juce::StringArray phase1Ids() { return { "calibration", "loop", "main", "main_long", "dynamics_generic", "screen" }; }
 

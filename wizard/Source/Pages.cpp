@@ -345,6 +345,121 @@ void AppContext::runPlan (std::function<void (bool, const juce::String&)> done)
     });
 }
 
+void AppContext::askAboutOutdatedProbes()
+{
+    if (! autoOpenReport)
+        return;   // screenshot mode: no modal dialogs
+    if (! project.isOpen() || ! project.existedOnOpen() || session.plan().takes.empty())
+        return;
+    if (session.takeBusy() || session.autoRunning() || session.replanRunning() || session.phase2Generating())
+        return;
+    if (project.getInt ("probe_update_asked", 0) == wizard::ProbeLibrary::kLibraryVersion)
+        return;
+    syncSession (nullptr);
+    const auto outdated = session.outdatedTakes();
+    if (outdated.empty())
+        return;
+
+    // Three groups: recommended, optional (no effect on other takes) and references (cascade to phase 2).
+    std::vector<juce::String> recIds, optIds, refIds;
+    juce::String recText, optText, refText;
+    for (auto& o : outdated)
+    {
+        const auto line = "  " + o.id + ": " + o.change + "\n";
+        if (o.reference)
+        {
+            int dependents = 0;
+            const auto* r = session.plan().find (o.id);
+            for (auto& t : session.plan().takes)
+                if (r != nullptr && t.phase >= 2 && session.isActive (t) && t.mode.toString() == r->mode.toString())
+                    ++dependents;
+            refIds.push_back (o.id);
+            refText << "  " << o.id << ": " << o.change << " (re-recording a reference also re-records the "
+                    << juce::String (dependents) << " phase-2 take(s) of its mode)\n";
+        }
+        else if (o.recommended)
+        {
+            recIds.push_back (o.id);
+            recText << line;
+        }
+        else
+        {
+            optIds.push_back (o.id);
+            optText << line;
+        }
+    }
+    std::vector<juce::String> all = recIds;
+    all.insert (all.end(), optIds.begin(), optIds.end());
+    all.insert (all.end(), refIds.begin(), refIds.end());
+    const bool anyRecommended = ! recIds.empty();
+
+    juce::String msg = "Some takes were recorded with a probe that has changed since.\n\n";
+    if (recText.isNotEmpty())
+        msg << "Recommended:\n" << recText << "\n";
+    if (optText.isNotEmpty())
+        msg << "Optional (retaking them does not affect other takes):\n" << optText << "\n";
+    if (refText.isNotEmpty())
+        msg << "References (re-recording one re-records its phase-2 takes):\n" << refText << "\n";
+    msg << "Update the plan and queue the retakes? Every other take keeps its status and recording.";
+
+    // Any answer counts: the user is asked once per library version.
+    project.set ("probe_update_asked", wizard::ProbeLibrary::kLibraryVersion);
+    project.save();
+
+    auto flag = ctxAlive;
+    const auto dir = project.dir();
+    auto same = [this, flag, dir] { return *flag && project.isOpen() && project.dir() == dir; };
+    auto chosen = [this, same] (std::vector<juce::String> ids)
+    {
+        if (ids.empty() || ! same())
+            return;
+        log ("Updating the plan for the changed probes...");
+        runPlan ([this, same, ids] (bool ok, const juce::String& why)
+        {
+            if (! same())
+                return;
+            if (! ok)
+                log ("The plan could not be updated (" + why + "); queueing the retakes on the existing plan.");
+            std::vector<juce::String> queue;
+            for (auto& id : ids)
+                if (session.plan().find (id) != nullptr)
+                    queue.push_back (id);
+            session.queueRetakes (queue);
+            log ("Queued " + juce::String ((int) queue.size()) + " take(s) for retake because their probe changed: "
+                 + juce::StringArray (queue.data(), (int) queue.size()).joinIntoString (", ") + ".");
+            if (stateChanged)
+                stateChanged();
+        });
+    };
+
+    juce::MessageManager::callAsync ([same, chosen, recIds, all, anyRecommended, msg, hasOthers = all.size() > recIds.size()]
+    {
+        if (! same())
+            return;
+        if (anyRecommended && hasOthers)
+            juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Probes updated", msg,
+                                                   "Update plan, queue recommended", "Also re-record the optional takes", "Not now", nullptr,
+                                                   juce::ModalCallbackFunction::create ([same, chosen, recIds, all] (int result)
+                                                   {
+                                                       if (! same())
+                                                           return;
+                                                       if (result == 1)
+                                                           chosen (recIds);
+                                                       else if (result == 2)
+                                                           chosen (all);
+                                                   }));
+        else
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Probes updated", msg,
+                                                anyRecommended ? "Update plan, queue recommended" : "Re-record them", "Not now",
+                                                nullptr,
+                                                juce::ModalCallbackFunction::create ([same, chosen, all] (int result)
+                                                {
+                                                    if (same() && result == 1)
+                                                        chosen (all);
+                                                }));
+    });
+}
+
 //==============================================================================
 // LevelBar
 

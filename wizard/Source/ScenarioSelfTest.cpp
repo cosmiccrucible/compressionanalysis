@@ -15,6 +15,8 @@
 //  c  a failing make-session-probes leaves the phase-2 takes Pending (never Skipped); a later Start recovers
 //  d  Stop during a calibration ends the run within seconds and leaves the take Pending
 //  e  the auto-gain role is forced off: the first calibration of the reference reads a positive GR
+//  i  takes recorded with an outdated probe (dynamics, reference) are listed; queueing the dynamics take only makes it
+//     Pending, regenerates the phase-2 probes (new gen_N) and keeps everything else Done
 //  g  a retake of the screen (sets_threshold) take that moves the threshold makes the other takes "retake
 //     required"; the replan that follows keeps those statuses (needs an engine with the memory screen)
 namespace wizard
@@ -92,6 +94,7 @@ namespace
             setProp (ref, "release", 0.1);
             auto opt = q["optional"];
             setProp (opt, "cross_check", false);
+            setProp (opt, "dynamics_on_fixed", true);   // scenario i needs a phase-2 dynamics take
             setProp (q, "plan_size", "quick");
             project.setQuestionnaire (q);
             ensureLibrary();
@@ -280,6 +283,12 @@ namespace
                 scenarios.push_back ({ "g  screen retake moves the threshold: downstream takes retake required, replan keeps statuses", [this] (Next n) { scenarioG (n); } });
                 return;
             }
+            if (only == "i")
+            {
+                scenarios.push_back ({ "0  full session", [this] (Next n) { scenarioFull (n); } });
+                scenarios.push_back ({ "i  outdated probes: retake queued for the changed dynamics take only, new probe generation", [this] (Next n) { scenarioI (n); } });
+                return;
+            }
             if (only == "h")
             {
                 scenarios.push_back ({ "0  full session", [this] (Next n) { scenarioFull (n); } });
@@ -292,6 +301,7 @@ namespace
             scenarios.push_back ({ "c  make-session-probes failure: phase-2 takes stay Pending, a later Start recovers", [this] (Next n) { scenarioC (n); } });
             scenarios.push_back ({ "d  Stop during a calibration", [this] (Next n) { scenarioD (n); } });
             scenarios.push_back ({ "f  crash recovery and start-up cleanup", [this] (Next n) { scenarioF (n); } });
+            scenarios.push_back ({ "i  outdated probes: retake queued for the changed dynamics take only, new probe generation", [this] (Next n) { scenarioI (n); } });
             scenarios.push_back ({ "e  auto gain forced off (first calibration)", [this] (Next n) { scenarioE (n, false); } });
             scenarios.push_back ({ "g  screen retake moves the threshold: downstream takes retake required, replan keeps statuses", [this] (Next n) { scenarioG (n); } });
             scenarios.push_back ({ "h  old-style project gets a plan with the screen inserted", [this] (Next n) { scenarioH (n); } });
@@ -391,6 +401,132 @@ namespace
                            });
             });
             session.startAutoFor (srcId);
+        }
+
+        // A project whose takes were recorded with probes that changed since (dynamics: library 5, main: 4) is
+        // opened. The dynamics take (recorded with a version 4 generation) is recommended for retake, the
+        // reference (version 3) is listed but not recommended. Queueing only the dynamics take makes it Pending
+        // "retake required (probe updated)", leaves every other take and the reference Done, advances session_gen
+        // to a new generation that becomes Ready, and keeps the old generation (Done takes still point into it).
+        void scenarioI (Next next)
+        {
+            auto begin = [this, next]
+            {
+                const PlanTake* dyn = nullptr;
+                const PlanTake* ref = nullptr;
+                for (auto& t : session.plan().takes)
+                {
+                    if (! session.isActive (t))
+                        continue;
+                    if (t.phase >= 2 && t.probe == "dynamics" && dyn == nullptr)
+                        dyn = &t;
+                    if (t.reference && ref == nullptr)
+                        ref = &t;
+                }
+                check (dyn != nullptr, "the plan has an active phase-2 dynamics take");
+                check (ref != nullptr, "the plan has an active reference take");
+                if (dyn == nullptr || ref == nullptr)
+                    return next();
+                const PlanTake* mainTake = nullptr;   // a non-reference phase-1 take recorded with the main probe
+                for (auto& t : session.plan().takes)
+                    if (session.isActive (t) && ! t.reference && t.phase < 2 && (t.probe == "main" || t.probe == "main_long")
+                        && session.hasRecording (t) && mainTake == nullptr)
+                        mainTake = &t;
+                check (mainTake != nullptr, "the plan has a non-reference main take with a recording");
+                if (mainTake == nullptr)
+                    return next();
+                const auto dynId = dyn->id, refId = ref->id, mainId = mainTake->id;
+                std::map<juce::String, Snap> before;
+                for (auto& t : session.plan().takes)
+                    before[t.id] = snap (t.id);
+                // Rewrite the recorded versions: the dynamics take and its generation to 4, the reference to 3.
+                auto setVersion = [] (const juce::File& f, int v)
+                {
+                    auto j = juce::JSON::parse (f);
+                    if (! j.isObject())
+                        return false;
+                    setProp (j, "library_version", v);
+                    return writeJsonFile (f, j);
+                };
+                const auto dynJson = project.takeDir (*dyn).getChildFile ("take.json");
+                const auto wavPath = juce::JSON::parse (dynJson)["probe_wav"].toString();
+                auto oldGen = juce::File (wavPath).getParentDirectory();
+                while (oldGen.getParentDirectory() != oldGen && ! oldGen.getFileName().startsWith ("gen_"))
+                    oldGen = oldGen.getParentDirectory();
+                const auto genLib = juce::File (wavPath).getParentDirectory().getParentDirectory().getChildFile ("library.json");
+                check (setVersion (dynJson, 4) && setVersion (genLib, 4) && setVersion (project.takeDir (*ref).getChildFile ("take.json"), 3)
+                           && setVersion (project.takeDir (*mainTake).getChildFile ("take.json"), 3),
+                       "rewrote the recorded versions (dynamics + generation 4, reference 3, " + mainId + " 3)");
+                const int genBefore = project.getInt ("session_gen");
+                const auto outdated = session.outdatedTakes();
+                const SessionController::OutdatedTake* od = nullptr;
+                const SessionController::OutdatedTake* orf = nullptr;
+                const SessionController::OutdatedTake* om = nullptr;
+                for (auto& o : outdated)
+                {
+                    if (o.id == dynId)
+                        od = &o;
+                    if (o.id == refId)
+                        orf = &o;
+                    if (o.id == mainId)
+                        om = &o;
+                }
+                for (auto& o : outdated)
+                    print ("      outdated: " + o.id + " v" + juce::String (o.recordedVersion) + " < v" + juce::String (o.neededVersion)
+                           + (o.recommended ? " recommended" : "") + (o.reference ? " reference" : "") + "  " + o.change);
+                check (od != nullptr && od->recommended && ! od->reference && od->recordedVersion == 4 && od->neededVersion == 5,
+                       "outdatedTakes lists the dynamics take as recommended (4 < 5)");
+                check (orf != nullptr && ! orf->recommended && orf->reference && orf->recordedVersion == 3 && orf->neededVersion == 4,
+                       "outdatedTakes lists the reference as not recommended (3 < 4)");
+                check (om != nullptr && ! om->recommended && ! om->reference && om->recordedVersion == 3 && om->neededVersion == 4,
+                       "outdatedTakes lists " + mainId + " as neither recommended nor a reference (3 < 4)");
+                check (outdated.size() == 3, "nothing else is outdated (" + juce::String ((int) outdated.size()) + " listed)");
+                session.queueRetakes ({ dynId });
+                check (session.status (*session.plan().find (dynId)) == TakeStatus::Pending
+                           && project.takeMessage (dynId) == "retake required (probe updated)",
+                       dynId + " is Pending 'retake required (probe updated)'");
+                bool othersKept = true;
+                for (auto& t : session.plan().takes)
+                    if (t.id != dynId && session.isActive (t))
+                    {
+                        const auto s = snap (t.id);
+                        const auto& b = before.at (t.id);
+                        if (s.status != b.status || s.message != b.message || s.wavHash != b.wavHash)
+                        {
+                            othersKept = false;
+                            print ("      " + t.id + ": " + toString (s.status) + " '" + s.message + "'");
+                        }
+                    }
+                check (othersKept, "every other take and the reference keep their status and recording");
+                check (snap (dynId).wavHash == before.at (dynId).wavHash, "the dynamics recording was kept");
+                check (! session.phase2Ready(), "the old generation is no longer in use right after queueing the dynamics take");
+                waitUntil ([this] { return session.phase2Ready(); }, 180.0, [this, next, genBefore, oldGen, refId] (bool ready)
+                {
+                    const int genAfter = project.getInt ("session_gen");
+                    check (genAfter > genBefore, "session_gen advanced " + juce::String (genBefore) + " -> " + juce::String (genAfter));
+                    check (ready, "the new phase-2 generation is Ready");
+                    check (oldGen.isDirectory(), "the old generation folder still exists (" + oldGen.getFileName() + ")");
+                    // Queueing a reference while the probes are Ready: they must not stay usable (they come from the old reference).
+                    const auto* r = session.plan().find (refId);
+                    const auto refStatus = project.takeStatus (refId);
+                    const auto refMsg = project.takeMessage (refId);
+                    session.queueRetakes ({ refId });
+                    check (r != nullptr && ! session.phase2Ready(), "after queueing a reference the phase-2 probes are no longer Ready");
+                    // Put the reference back (nothing was recorded) and reload the probes.
+                    project.setTakeStatus (refId, refStatus, refMsg);
+                    session.refreshSessionProbes();
+                    check (session.phase2Ready() || session.phase2Generating(), "with the reference Done again the probes load or regenerate");
+                    next();
+                });
+            };
+            if (allActiveDone())
+                return begin();
+            afterRun ([this, begin]
+            {
+                check (allActiveDone(), "every active take is Done before the probe update");
+                begin();
+            });
+            session.startAuto();
         }
 
         void scenarioA (Next next)

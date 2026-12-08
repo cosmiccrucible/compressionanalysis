@@ -75,7 +75,10 @@ MainComponent::MainComponent()
         if (! ctx.project.existedOnOpen())
             showPage (1);
         else
+        {
             jumpOnResume();
+            ctx.askAboutOutdatedProbes();   // takes recorded with a probe that has changed since
+        }
     };
 
     bBack.onClick = [this] { const int p = neighbour (current, -1); if (p >= 0) showPage (p); };

@@ -81,6 +81,18 @@ namespace wizard
         // Recorded takes whose plan settings / probe / rate no longer match what was recorded.
         std::vector<juce::String> mismatchedTakes() const;
         void resetMismatched();                    // marks them Pending "plan changed; retake needed"
+        // Active recorded takes (Done / Failed / Analysing) whose probe changed after they were recorded.
+        struct OutdatedTake
+        {
+            juce::String id;
+            int recordedVersion = 1, neededVersion = 1;
+            juce::String change;
+            bool recommended = false;   // never true for a reference (re-recording it also re-records its phase-2 takes)
+            bool reference = false;
+        };
+        std::vector<OutdatedTake> outdatedTakes() const;
+        // Marks these takes Pending "retake required (probe updated)" (their recordings stay), then checks the phase-2 probes.
+        void queueRetakes (const std::vector<juce::String>& ids);
         juce::String lastFailure (const PlanTake&) const;   // why the last attempt at this take failed ("" = none)
         void clearFailure (const PlanTake& t) { failures.erase (t.id); }
         bool phase2Generating() const { return phase2 == Phase2::Running; }
