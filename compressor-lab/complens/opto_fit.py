@@ -1243,7 +1243,8 @@ def refine_snippets(tr: Trace) -> list[tuple[int, int]]:
 
 def closed_loop_refine(v: Variant, x: np.ndarray, tr: Trace, static: CompressorParams, off: float,
                        seconds: float, log: Callable[[str], None] = lambda s: None,
-                       min_evals: int = REFINE_MIN_EVALS, hard_seconds: Optional[float] = None) -> dict[str, Any]:
+                       min_evals: int = REFINE_MIN_EVALS, hard_seconds: Optional[float] = None,
+                       device: Any = None) -> dict[str, Any]:
     """Free-running refinement of the time constants of a teacher-forced FEEDBACK fit.
 
     Teacher forcing feeds the detector the measured GR, i.e. one constant static target per segment. The
@@ -1261,7 +1262,15 @@ def closed_loop_refine(v: Variant, x: np.ndarray, tr: Trace, static: CompressorP
     ``REFINE_HARD_FRACTION`` x 4 x ``seconds``) at the latest. The refinement therefore ADDS time to a fit. The result is kept only when it beats the teacher-forced fit on the same
     score. Returns ``{"x", "applied", "before", "after", "evals", "seconds", "snippet_steps", ...}``
     (before / after: weighted RMSE, dB, cell units). Pass the variant's ``x`` unchanged when the budget
-    is too small for a single evaluation."""
+    is too small for a single evaluation.
+
+    ``device`` (a torch device spec, ``"auto"``) runs the batched GPU search of
+    ``dynamics_torch.closed_loop_refine`` instead (same snippets, score and result dictionary; a shrinking
+    grid search in place of Nelder-Mead). ``None`` (the default) keeps this numpy path."""
+    if device is not None:
+        from .dynamics_torch import closed_loop_refine as _batched
+        return _batched(v, x, tr, static, off, seconds, log=log, min_evals=min_evals,
+                        hard_seconds=hard_seconds, device=device)
     t_start = time.time()
     snips = refine_snippets(tr)
     steps = sum(b - a for a, b in snips)

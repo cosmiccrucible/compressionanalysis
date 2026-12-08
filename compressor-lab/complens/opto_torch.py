@@ -966,7 +966,7 @@ def fit_one(tr: of.Trace, static: Any, objective: str, oi: int, kind: str, k: in
         # per-segment target ignores the loop pulling back while it charges); refine them free-running.
         rb = float(refine_budget_s) if refine_budget_s is not None else b.seconds
         refine = of.closed_loop_refine(v, x, tr, static, off, of.REFINE_FRACTION * rb, log=log,
-                                       hard_seconds=of.REFINE_HARD_FRACTION * rb)
+                                       hard_seconds=of.REFINE_HARD_FRACTION * rb, device=dev)
         x = refine["x"]
     f = prob.rmse(v, of.unpack(v, x))
     f_tf = f
@@ -1322,7 +1322,7 @@ def fit_project_joint(tr: of.Trace, static: Any, project: str | Path, mode: Opti
         # budget_s is already the joint budget (the caller scales it by JOINT_BUDGET_FACTOR); do not scale again
         jb = budget_s if budget_s is not None else 60.0 * JOINT_BUDGET_FACTOR
         refine = of.closed_loop_refine(v, x, tr, static, off, of.REFINE_FRACTION * jb, log=log,
-                                       hard_seconds=of.REFINE_HARD_FRACTION * jb)
+                                       hard_seconds=of.REFINE_HARD_FRACTION * jb, device=dev)
         x = refine["x"]
     sim = of.Sim(tr, static, off)
     d = of.unpack(v, x)
@@ -1356,7 +1356,8 @@ def t90_vs_burst(tables: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-FIT_CODE_VERSION = 1          # bump when the fitter / simulator / objective changes (invalidates cached fits)
+FIT_CODE_VERSION = 2          # bump when the fitter / simulator / objective changes (invalidates cached fits)
+                              # 2: the closed-loop refinement of a feedback fit runs batched (dynamics_torch)
 JOINT_BUDGET_FACTOR = 2.5     # the joint fit gets this many times the per-variant budget
 
 
