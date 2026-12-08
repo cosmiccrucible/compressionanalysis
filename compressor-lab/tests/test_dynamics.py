@@ -251,8 +251,9 @@ class ProbeTests(unittest.TestCase):
                 self.assertIsNotNone(s["level_db"])
 
     def test_full_and_reduced_build(self):
-        for cfg, lo, hi in ((DynamicsConfig.full(), 1290.0, 1330.0),
-                            (DynamicsConfig.reduced_preset(), 630.0, 650.0)):
+        # the release ladder (4 x 24 s) is included: 1310 -> 1406 s full, 641 -> 737 s reduced
+        for cfg, lo, hi in ((DynamicsConfig.full(), 1385.0, 1425.0),
+                            (DynamicsConfig.reduced_preset(), 725.0, 745.0)):
             _, m = DynamicsProbeBuilder(cfg).build()
             self.assertGreater(m["duration"], lo)
             self.assertLess(m["duration"], hi)

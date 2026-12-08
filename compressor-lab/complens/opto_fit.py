@@ -58,7 +58,7 @@ DECORRELATION_S = 0.05              # BIC effective sample spacing
 SILENCE_DB = -120.0
 EXCLUDED_KINDS = ("reference_tone", "initial_rest")
 SINE_KINDS = ("reference_tone", "initial_rest", "ref_burst", "ref_tail", "burst", "tail", "hard_burst",
-              "pilot_gap", "probe_burst", "train_burst", "train_gap", "step_a", "step_b",
+              "pilot_gap", "probe_burst", "train_burst", "train_gap", "step_a", "step_b", "ladder_a", "ladder_b",
               "transient_bed", "random_seq")
 
 
@@ -966,7 +966,7 @@ def _rmse(pred: np.ndarray, tr: Any, idx: np.ndarray) -> Optional[float]:
 def group_rmse(pred: np.ndarray, tr: Trace) -> dict[str, float]:
     groups = np.array([g or "" for g in tr.seg_group])[tr.seg_of]
     out = {}
-    for g in ("matrix", "gap", "train", "step", "transient", "random"):
+    for g in ("matrix", "gap", "train", "step", "ladder", "transient", "random"):
         idx = np.concatenate([tr.train_idx, tr.holdout_idx])
         idx = idx[groups[idx] == g]
         r = _rmse(pred, tr, idx)
@@ -1092,6 +1092,50 @@ def control_rate_agreement(p: CompressorParams, tr: Trace, probe_wav: str | Path
             "samples": int(mask.sum()), "detector_offset_db": off}
 
 
+PARTIAL_DROP_DB = 3.0               # a random piece this far below the previous one is a release ...
+PARTIAL_END_GR_DB = 1.0             # ... partial when the measured GR at its end is above this, else full
+PARTIAL_END_STEPS = 10              # the end GR is the median of the last 10 ms of the piece
+
+
+def release_windows(tr: Trace) -> tuple[np.ndarray, np.ndarray]:
+    """``(partial, full)`` boolean grid masks of the release windows of a dynamics trace.
+
+    Partial release: the release ends at a level that still compresses, where a feedback loop
+    approaches the new equilibrium (1 + k) times faster than a feed-forward detector (k = 1 - 1/R),
+    so the two topologies differ. Windows: every ``ladder_b`` segment, the ``step_b`` segment of the
+    cell ``step_down``, and every ``random_seq`` piece whose level is at least ``PARTIAL_DROP_DB``
+    below the previous piece's. Each of them counts as partial only when its MEASURED GR at its end
+    (median of its last 10 ms, measured gain-change units) is above ``PARTIAL_END_GR_DB``: a ladder hold
+    or step B that does not compress (a model-free probe's level can sit below the unit's threshold) is
+    not a partial release.
+    Full release (the contrast): the ``tail`` right after a ``ladder_b``, and every window above that
+    ends at or below ``PARTIAL_END_GR_DB`` (the loop gain is 0 there, a feedback loop releases at its raw
+    time constant). The windows are whole segments; the caller applies its sample mask."""
+    n = tr.n
+    part = np.zeros(n, dtype=bool)
+    full = np.zeros(n, dtype=bool)
+    unit = float(getattr(tr, "gr_unit", 1.0))
+    for k, kind in enumerate(tr.seg_kind):
+        a, m = int(tr.seg_i0[k]), int(tr.seg_n[k])
+        if kind == "tail" and k > 0 and tr.seg_kind[k - 1] == "ladder_b":
+            full[a:a + m] = True
+            continue
+        candidate = (kind == "ladder_b" or (kind == "step_b" and tr.seg_cell[k] == "step_down")
+                     or (kind == "random_seq" and k > 0 and tr.seg_kind[k - 1] == "random_seq"
+                         and float(tr.seg_level[k - 1]) - float(tr.seg_level[k]) >= PARTIAL_DROP_DB - 1e-9))
+        if not candidate:
+            continue
+        g = np.asarray(tr.gr[a + max(0, m - PARTIAL_END_STEPS):a + m], dtype=np.float64) * unit
+        g = g[np.isfinite(g)]
+        if g.size == 0:
+            continue
+        if float(np.median(g)) > PARTIAL_END_GR_DB:
+            part[a:a + m] = True
+        else:
+            full[a:a + m] = True
+    return part, full
+
+
 def closed_loop_validation(p: CompressorParams, tr: Trace, probe_wav: str | Path,
                            seconds: float = 0.0) -> dict[str, Any]:
     """GR RMSE (dB) of the free-running audio-rate model against the MEASURED GR of a dynamics trace.
@@ -1104,7 +1148,16 @@ def closed_loop_validation(p: CompressorParams, tr: Trace, probe_wav: str | Path
     Units: the model's GR (``record_gr``) is the gain-CELL GR, the lock-in GR is the gain CHANGE, ``cell *
     (1 - auto_makeup)``. The comparison is made in cell units (``to_cell_units``, which the fit data are
     in as well) and the error is reported in measured gain-change units (``* tr.gr_unit``), so the
-    scores of a feed-forward and a feedback fit of the same take are comparable."""
+    scores of a feed-forward and a feedback fit of the same take are comparable.
+
+    Besides the whole-take figures the result holds ``partial_rms_db`` / ``partial_samples`` (same units
+    and sample mask) over the partial-release windows of the trace and ``full_rms_db`` / ``full_samples``
+    over the contrasting full releases (``release_windows``; the windows come from the trace segments
+    that carry the manifest's ladder / step / random pieces, so no extra argument is needed). A trace
+    without such segments gets ``None`` / 0. Where the topologies differ: a feedback loop and a
+    feed-forward compressor are equivalent while the output stays above threshold (ratio R' and time
+    constants / (2 - 1/R)), and differ when a release ends still compressing (partial) or below
+    threshold (full)."""
     tr = to_cell_units(tr, p)
     unit = float(tr.gr_unit)
     audio, sr = read_wav(probe_wav)
@@ -1121,9 +1174,16 @@ def closed_loop_validation(p: CompressorParams, tr: Trace, probe_wav: str | Path
     mask &= np.isfinite(tr.gr[:m]) & np.isfinite(tr.level_db[:m]) & (tr.level_db[:m] > SILENCE_DB + 1)
     e = (gr_audio - tr.gr[:m])[mask] * unit
     if e.size == 0:
-        return {"rms_db": None, "bias_db": None, "max_db": None, "samples": 0}
+        return {"rms_db": None, "bias_db": None, "max_db": None, "samples": 0,
+                "partial_rms_db": None, "partial_samples": 0, "full_rms_db": None, "full_samples": 0}
     res = {"rms_db": float(math.sqrt(float(np.mean(e * e)))), "bias_db": float(np.mean(e)),
            "max_db": float(np.max(np.abs(e))), "samples": int(e.size)}
+    part, full = release_windows(tr)
+    err_all = (gr_audio - tr.gr[:m]) * unit
+    for name, win in (("partial", part), ("full", full)):
+        ew = err_all[mask & win[:m]]
+        res[name + "_rms_db"] = float(math.sqrt(float(np.mean(ew * ew)))) if ew.size else None
+        res[name + "_samples"] = int(ew.size)
     hold = np.zeros(m, dtype=bool)
     hold[tr.holdout_idx[tr.holdout_idx < m]] = True
     eh = ((gr_audio - tr.gr[:m]) * unit)[mask & hold]

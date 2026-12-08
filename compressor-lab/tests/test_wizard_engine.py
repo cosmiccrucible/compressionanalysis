@@ -377,7 +377,7 @@ class LibraryTests(unittest.TestCase):
             self.assertFalse(res["skipped"])
             lib = json.loads((out / "library.json").read_text())
             self.assertEqual(lib["library_version"], we.LIBRARY_VERSION)
-            self.assertEqual(we.LIBRARY_VERSION, 4)
+            self.assertEqual(we.LIBRARY_VERSION, 5)
             self.assertEqual(lib["sample_rate"], 16000)
             self.assertEqual(set(lib["probes"]),
                              {"calibration", "loop", "screen", "main", "main_long",
@@ -393,7 +393,7 @@ class LibraryTests(unittest.TestCase):
                 self.assertAlmostEqual(x.shape[0] / sr, v["duration_s"], delta=0.01)
             self.assertEqual(lib["probes"]["calibration"]["manifest"], "calibration/calibration.json")
             self.assertEqual(lib["probes"]["loop"]["manifest"], "loop/loop.json")
-            self.assertEqual(lib["probes"]["dynamics_generic"]["manifest"], "dynamics_generic/dynamics.json")
+            self.assertEqual(lib["probes"]["dynamics_generic"]["manifest"], "dynamics_generic_v5/dynamics.json")
             self.assertEqual(lib["probes"]["main"]["manifest"], "main_v4/probe.json")
             self.assertEqual(lib["probes"]["screen"]["manifest"], "screen/screen.json")
             self.assertEqual(lib["probes"]["screen"]["kind"], "screen")

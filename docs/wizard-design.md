@@ -606,13 +606,31 @@ Problem. The LA-3A plugin (an output-driven opto design) is fitted as feed-forwa
      15 % and at least 0.1 dB lower than feed-forward's; the reverse rule picks feed-forward.
      *Amended (user, 2026-12-05):* the floor is 0.02 dB, and when both topologies have a held-out
      closed-loop RMSE the winner must also be lower there.
+     *Amended (partial-release evidence):* the whole-take RMSE dilutes the few seconds in which the
+     topologies differ (they are equivalent while the output stays above threshold; they differ on
+     releases that end still compressing). The dynamics probe therefore has release-ladder cells
+     (`ladder_a` drive, `ladder_b` hold at a 3 dB level, then the pilot; 4 cells, +96 s, probe
+     library version 5, `dynamics_generic_v5`), and `closed_loop_validation` also reports
+     `partial_rms_db` / `partial_samples` (ladder holds, `step_down`'s step B, random drops that end
+     compressing) and `full_rms_db` / `full_samples` (the full releases). In auto, when both
+     topologies have at least 4 s of partial-release samples (`TOPO_PARTIAL_MIN_S`) the partial
+     margin decides with the same thresholds (15 %, 0.02 dB) provided the winner's whole-take and
+     (when both topologies have one) held-out RMSE are not worse by more than 0.02 dB
+     (`TOPO_WHOLE_TOL_DB`); source `detected`, `evidence` `partial_release`. If the partial margin
+     clears the thresholds but that guard fails the result is `ambiguous` (feed-forward kept) with
+     both sets of figures in the reason; the whole-take rule does not then detect the other
+     topology. If the partial margin does not clear the thresholds the whole-take rule applies
+     unchanged. A ladder hold or `step_down` step B that does not compress (measured end GR of 1 dB
+     or less) counts as a full release, not a partial one.
    - **Ambiguous otherwise:** the result is "ambiguous", the fit keeps feed-forward (today's
      behaviour), and the report says so and suggests declaring the topology.
    - **Cost:** auto roughly doubles the dynamic-fit time. A declared topology fits once.
 4. **Report and summary.**
    - A "Topology" section shows: source (declared / detected / ambiguous); static RMSE FF/FB;
      dynamic validation RMSE FF/FB when both were fitted; the decision with its margin.
-   - summary.json gets `topology` {value, source, static_rmse, dynamic_rmse, margin}.
+   - summary.json gets `topology` {value, source, static_rmse, dynamic_rmse, margin}, and
+     `partial_rmse` {feedforward, feedback, seconds} and `evidence` (`partial_release` |
+     `whole_take` | null); the section lists the partial-release figures when present.
    - The Results page shows "Topology: feedback (declared)" or similar in the existing summary
      text.
 5. **Acceptance.**

@@ -52,8 +52,9 @@ import numpy as np
 
 from .audio import read_wav, write_wav
 
-LIBRARY_VERSION = 4          # 2: "screen" probe; 3: hysteresis / detector / stereo_link session probes;
-                             # 4: main / main_long sweeps stop at -4 dB RMS (they clipped at full scale)
+LIBRARY_VERSION = 5          # 2: "screen" probe; 3: hysteresis / detector / stereo_link session probes;
+                             # 4: main / main_long sweeps stop at -4 dB RMS (they clipped at full scale);
+                             # 5: dynamics_generic gains the partial-release ladder cells (release_ladder)
 CAL_LEVEL_DB = -18.0
 CAL_TONE_S = 3.0
 CAL_SILENCE_S = 2.0
@@ -369,7 +370,7 @@ def load_library(path: Path | str) -> dict[str, Any]:
 # take.json names its probe file by path, so a changed probe goes to a new folder and the old file
 # stays for the takes recorded with it (they are analysed against what was played). When one of
 # these probes changes again, give it a new folder name too (e.g. main_v5).
-LIBRARY_DIRS = {"main": "main_v4", "main_long": "main_long_v4"}
+LIBRARY_DIRS = {"main": "main_v4", "main_long": "main_long_v4", "dynamics_generic": "dynamics_generic_v5"}
 
 
 def _library_complete(out: Path, sr: int) -> bool:
@@ -2497,8 +2498,11 @@ def fit_release_memory(project: Path, rows: list[dict[str, Any]], budget_s: floa
 
 def _closed_loop_record(project: Path, tid: str, rep: dict[str, Any], topology: Optional[str],
                         opto_torch: Any, refit: bool, log: Callable[[str], None]) -> dict[str, Any]:
-    """``{"rms_db", "bias_db", "samples"}`` of the fitted model of a dynamics take run free (audio rate,
-    its own topology) against the measured GR; ``{"error"}`` when it cannot be evaluated. Cached."""
+    """``{"rms_db", "bias_db", "samples", "partial_rms_db", "partial_samples", "full_rms_db",
+    "full_samples", ...}`` of the fitted model of a dynamics take run free (audio rate, its own topology)
+    against the measured GR (``opto_fit.closed_loop_validation``; the partial / full figures are the
+    partial-release and full-release windows of the trace); ``{"error"}`` when it cannot be evaluated.
+    Cached (keyed with CLOSED_LOOP_CODE)."""
     try:
         tr, _, info = opto_torch.build_project_trace(project, tid, None, topology)
         model = rep["model"]
@@ -2511,18 +2515,27 @@ def _closed_loop_record(project: Path, tid: str, rep: dict[str, Any], topology: 
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
-CLOSED_LOOP_CODE = "cl-units-1"  # bump when closed_loop_validation changes (the units fix of Revision 10 QC)
+CLOSED_LOOP_CODE = "cl-partial-2"  # bump when closed_loop_validation changes (cl-units-1: the units fix of
+                                    # Revision 10 QC; cl-partial-2: partial / full release figures)
 TOPO_MIN_RELATIVE = 0.15        # the winner's closed-loop GR RMSE is at least 15 % lower ...
 TOPO_MIN_DB = 0.02              # ... and at least 0.02 dB lower than the other topology's (user, 2026-12-05:
                                 # 0.1 dB was almost never met when both fits are good); the held-out
                                 # closed-loop RMSE must also favour the winner when both topologies have one
+TOPO_PARTIAL_MIN_S = 4.0        # seconds (1 ms grid) of partial-release samples needed for them to decide ...
+TOPO_WHOLE_TOL_DB = 0.02        # ... provided the winner's whole-take RMSE is not worse by more than this
+                                # (a feedback loop and a feed-forward compressor are the same machine while the
+                                # output stays above threshold; they differ on releases that end still
+                                # compressing, which the whole take dilutes, so those windows decide)
 
 
 def topology_dynamic_rmse(by_topology: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Mean closed-loop validation GR RMSE (dB) per topology over the dynamics takes that have one in BOTH
     topologies: ``{"feedforward": x | None, "feedback": x | None, "takes": [ids], "holdout": {"feedforward":
-    x | None, "feedback": x | None}}``. ``holdout`` is the mean held-out RMSE over the same takes, set only
-    when every one of them has a held-out figure in both topologies."""
+    x | None, "feedback": x | None}, "partial": {"feedforward": x | None, "feedback": x | None, "samples":
+    n}}``. ``holdout`` is the mean held-out RMSE over the same takes, set only when every one of them has a
+    held-out figure in both topologies. ``partial`` is, per topology, the sample-weighted RMS (square root
+    of the pooled mean square) of ``partial_rms_db`` over the takes that have it (and samples) in both
+    topologies, and ``samples`` the pooled count (1 ms grid; the smaller of the two topologies)."""
     def ok(f: dict[str, Any], tid: str, key: str = "rms_db") -> Optional[float]:
         for r in f.get("records") or []:
             if str(r.get("take")) == tid and not r.get("error"):
@@ -2536,7 +2549,8 @@ def topology_dynamic_rmse(by_topology: dict[str, dict[str, Any]]) -> dict[str, A
                 ids.append(str(r.get("take")))
     both = [i for i in ids if all(ok(by_topology.get(t) or {}, i) is not None for t in ("feedforward", "feedback"))]
     out: dict[str, Any] = {"feedforward": None, "feedback": None, "takes": both,
-                           "holdout": {"feedforward": None, "feedback": None}}
+                           "holdout": {"feedforward": None, "feedback": None},
+                           "partial": {"feedforward": None, "feedback": None, "samples": 0}}
     for t in ("feedforward", "feedback"):
         if both:
             out[t] = float(np.mean([ok(by_topology[t], i) for i in both]))
@@ -2544,6 +2558,22 @@ def topology_dynamic_rmse(by_topology: dict[str, dict[str, Any]]) -> dict[str, A
                     for t in ("feedforward", "feedback") for i in both):
         for t in ("feedforward", "feedback"):
             out["holdout"][t] = float(np.mean([ok(by_topology[t], i, "holdout_rms_db") for i in both]))
+
+    def cl(t: str, tid: str) -> dict[str, Any]:
+        for r in (by_topology.get(t) or {}).get("records") or []:
+            if str(r.get("take")) == tid and not r.get("error"):
+                return r.get("closed_loop") or {}
+        return {}
+    pt = [i for i in both if all(cl(t, i).get("partial_rms_db") is not None
+                                 and int(cl(t, i).get("partial_samples") or 0) > 0
+                                 for t in ("feedforward", "feedback"))]
+    if pt:
+        for t in ("feedforward", "feedback"):
+            n = [int(cl(t, i)["partial_samples"]) for i in pt]
+            ms = [float(cl(t, i)["partial_rms_db"]) ** 2 for i in pt]
+            out["partial"][t] = float(math.sqrt(sum(a * b for a, b in zip(n, ms)) / sum(n)))
+        out["partial"]["samples"] = min(sum(int(cl(t, i)["partial_samples"]) for i in pt)
+                                        for t in ("feedforward", "feedback"))
     return out
 
 
@@ -2551,9 +2581,16 @@ def decide_topology(declared: str, static_rmse: dict[str, Optional[float]],
                     dynamic: Optional[dict[str, Any]], static_best: Optional[str] = None) -> dict[str, Any]:
     """The topology block (summary.json ``topology``): ``value`` (feedforward | feedback), ``source``
     (declared | detected | ambiguous), ``static_rmse`` / ``dynamic_rmse`` {feedforward, feedback},
-    ``margin`` and ``reason``.
+    ``margin`` and ``reason``, plus ``partial_rmse`` {feedforward, feedback, seconds} (the partial-release
+    figures of ``topology_dynamic_rmse``, reported for every source) and ``evidence``
+    (``partial_release`` | ``whole_take`` | None: what a ``detected`` value rests on).
 
-    Declared: the declaration. Auto: feedback when its closed-loop dynamics validation GR RMSE is at
+    Declared: the declaration. Auto, first rule (partial release): when both topologies have partial-release
+    GR RMSE figures over at least TOPO_PARTIAL_MIN_S (4 s) of samples, they decide with the thresholds below
+    (TOPO_MIN_RELATIVE and TOPO_MIN_DB) provided the winner's whole-take closed-loop RMSE is not worse than
+    the other's by more than TOPO_WHOLE_TOL_DB; the whole take dilutes the few seconds that tell the
+    topologies apart (they are equivalent while the output stays above threshold). Otherwise the whole-take
+    rule: feedback when its closed-loop dynamics validation GR RMSE is at
     least TOPO_MIN_RELATIVE (15 %) and TOPO_MIN_DB (0.02 dB) lower than feed-forward's and, when both
     topologies have a held-out figure, its held-out RMSE is lower too; feed-forward on the reverse rule;
     otherwise ``ambiguous`` and the value stays feedforward (also with no dynamic
@@ -2567,7 +2604,13 @@ def decide_topology(declared: str, static_rmse: dict[str, Optional[float]],
                            "dynamic_rmse": dyn, "dynamic_takes": list((dynamic or {}).get("takes") or []),
                            "holdout_rmse": dict((dynamic or {}).get("holdout") or {"feedforward": None,
                                                                                     "feedback": None}),
-                           "margin": None, "reason": "", "static_preferred": static_best}
+                           "margin": None, "reason": "", "static_preferred": static_best,
+                           "partial_rmse": {"feedforward": None, "feedback": None, "seconds": 0.0},
+                           "evidence": None}
+    pa = (dynamic or {}).get("partial") or {}
+    if pa.get("feedforward") is not None and pa.get("feedback") is not None:
+        out["partial_rmse"] = {"feedforward": float(pa["feedforward"]), "feedback": float(pa["feedback"]),
+                               "seconds": float(pa.get("samples") or 0) * 0.001}
     pref_fb = (" The static fit preferred feedback, which the dynamics do not confirm; if the unit is a "
                "feedback design (LA-2A, LA-3A, other opto levelers), declare feedback."
                if declared == "auto" and static_best == "feedback" else "")
@@ -2585,6 +2628,34 @@ def decide_topology(declared: str, static_rmse: dict[str, Optional[float]],
                          "failed); feed-forward kept." + pref_fb)
         return out
     m = out["margin"]
+    pr = out["partial_rmse"]
+    if pr["feedforward"] is not None and pr["seconds"] >= TOPO_PARTIAL_MIN_S - 1e-9:
+        pff, pfb = float(pr["feedforward"]), float(pr["feedback"])
+        plo, phi = min(pff, pfb), max(pff, pfb)
+        pwin = "feedback" if pfb < pff else "feedforward" if pff < pfb else None
+        pdb, prel = phi - plo, ((phi - plo) / phi if phi > 0 else 0.0)
+        if pwin and prel >= TOPO_MIN_RELATIVE and pdb >= TOPO_MIN_DB:
+            pother = "feedforward" if pwin == "feedback" else "feedback"
+            hop = out["holdout_rmse"]
+            has_hop = hop.get("feedforward") is not None and hop.get("feedback") is not None
+            worse = float(dyn[pwin]) - float(dyn[pother])
+            ho_worse = (float(hop[pwin]) - float(hop[pother])) if has_hop else 0.0
+            head = (f"partial-release closed-loop GR RMSE FF {pff:.3f} dB, FB {pfb:.3f} dB "
+                    f"({pr['seconds']:.1f} s of releases that end still compressing) favours {pwin} by "
+                    f"{pdb:.3f} dB ({prel * 100:.0f} %); whole-take FF {ff:.3f} dB, FB {fb:.3f} dB")
+            if has_hop:
+                head += f", held-out FF {float(hop['feedforward']):.3f} dB, FB {float(hop['feedback']):.3f} dB"
+            if worse <= TOPO_WHOLE_TOL_DB + 1e-12 and ho_worse <= TOPO_WHOLE_TOL_DB + 1e-12:
+                out.update(value=pwin, source="detected", evidence="partial_release",
+                           reason=head + f" (the winner is not worse by more than {TOPO_WHOLE_TOL_DB:g} dB "
+                                         "on either)")
+            else:
+                # the partial evidence points at pwin but the whole-take / held-out guard vetoes it: the
+                # evidence conflicts, so do not let the whole-take rule detect the other topology
+                out["reason"] = (head + f"; the whole-take or held-out RMSE is worse for {pwin} by more than "
+                                 f"{TOPO_WHOLE_TOL_DB:g} dB, so the evidence conflicts; feed-forward kept, "
+                                 "declare the topology to settle it." + pref_fb)
+            return out
     ho = out["holdout_rmse"]
     has_ho = ho.get("feedforward") is not None and ho.get("feedback") is not None
     big = bool(m["winner"]) and m["relative"] >= TOPO_MIN_RELATIVE and m["db"] >= TOPO_MIN_DB
@@ -2592,7 +2663,7 @@ def decide_topology(declared: str, static_rmse: dict[str, Optional[float]],
     ho_ok = (not has_ho) or (bool(m["winner"]) and float(ho[m["winner"]]) < float(ho[other]))
     if big and ho_ok:
         ho_txt = (f"; held-out {float(ho[m['winner']]):.3f} against {float(ho[other]):.3f} dB" if has_ho else "")
-        out.update(value=m["winner"], source="detected",
+        out.update(value=m["winner"], source="detected", evidence="whole_take",
                    reason=f"{m['winner']} closed-loop GR RMSE is {m['db']:.3f} dB ({m['relative'] * 100:.0f} %) "
                           f"lower{ho_txt}")
     elif big:
@@ -2603,6 +2674,14 @@ def decide_topology(declared: str, static_rmse: dict[str, Optional[float]],
         out["reason"] = (f"closed-loop GR RMSE FF {ff:.3f} dB, FB {fb:.3f} dB: the margin ({m['db']:.3f} dB, "
                          f"{m['relative'] * 100:.0f} %) is below {TOPO_MIN_RELATIVE * 100:.0f} % or "
                          f"{TOPO_MIN_DB:g} dB; feed-forward kept, declare the topology to settle it." + pref_fb)
+    if out["source"] == "ambiguous" and pr["feedforward"] is not None and pr["feedback"] is not None:
+        # the partial-release figures did not decide (too short or below the thresholds): say what they show
+        pff, pfb = float(pr["feedforward"]), float(pr["feedback"])
+        plo, phi = min(pff, pfb), max(pff, pfb)
+        if phi > 0 and pff != pfb:
+            out["reason"] += (f" Partial releases ({pr['seconds']:.1f} s): FF {pff:.3f} dB, FB {pfb:.3f} dB, "
+                              f"{'feedback' if pfb < pff else 'feed-forward'} better by {phi - plo:.3f} dB "
+                              f"({(phi - plo) / phi * 100:.0f} %), not enough to decide.")
     return out
 
 
@@ -2618,16 +2697,24 @@ def topology_section(info: dict[str, Any]) -> str:
     ho = info.get("holdout_rmse") or {}
     if ho.get("feedforward") is not None and ho.get("feedback") is not None:
         rows.append(("held-out validation GR RMSE (FF / FB)", f"{f(ho['feedforward'])} / {f(ho['feedback'])}"))
+    pr = info.get("partial_rmse") or {}
+    if pr.get("feedforward") is not None and pr.get("feedback") is not None:
+        rows.append(("partial-release GR RMSE (FF / FB)",
+                     f"{f(pr['feedforward'])} / {f(pr['feedback'])} over {float(pr.get('seconds') or 0):.1f} s"))
+    if info.get("evidence"):
+        rows.append(("decided on", {"partial_release": "partial-release windows",
+                                    "whole_take": "whole take"}.get(info["evidence"], str(info["evidence"]))))
     if m:
         rows.append(("margin", f"{m['db']:.3f} dB, {m['relative'] * 100:.0f} % lower for "
-                     f"{m['winner'] or 'neither'}"))
+                     f"{m['winner'] or 'neither'} (whole take)"))
     body = "".join(f"<tr><th>{html_escape(k)}</th><td>{html_escape(v)}</td></tr>" for k, v in rows)
     txt = (f"<p>Topology: <b>{html_escape(info['value'])}</b> ({html_escape(info['source'])}). "
            f"{html_escape(info.get('reason') or '')}</p>")
     note = ("<p class='note'>The static curve of a feedback unit is matched almost exactly by a feed-forward one "
             "with another ratio and knee, so the static RMSE says little about the topology. The dynamics "
             "(closed-loop model against the measured GR of the dynamics take) decide when the topology is "
-            "not declared. Declare it on the unit setup page when the unit's design is known.</p>")
+            "not declared; releases that end still compressing (partial releases) are where the two "
+            "topologies differ and decide when there are enough of them. Declare it on the unit setup page when the unit's design is known.</p>")
     if info["source"] == "ambiguous":
         note += ("<p class='note'><b>Ambiguous:</b> feed-forward is kept. Declare the topology on the unit "
                  "setup page (feedback for LA-2A, LA-3A and other opto levelers) and finalize again.</p>")

@@ -201,6 +201,40 @@ Finalize decides (summary.json `topology`):
   fit keeps feed-forward and the report suggests declaring the topology (feedback for LA-2A, LA-3A
   and other opto levelers). Auto costs a bit more than twice the dynamic-fit time (the feedback fits add the refinement).
 
+Partial-release evidence (library version 5, `CLOSED_LOOP_CODE` `cl-partial-2`). While the output
+stays above threshold a feedback loop that smooths in dB is exactly a feed-forward compressor with
+ratio `R' ` (`k' = k / (1 + k)`, `k = 1 - 1 / R`) and every time constant divided by `1 + k =
+2 - 1 / R`, so a fit in either topology absorbs the difference. The two differ only when a release
+ends below threshold (the loop gain drops to 0 and feedback releases at its raw tau: the "full"
+release) or at a level that still compresses (the "partial" release: feedback approaches the new
+equilibrium `1 + k` times faster). The dynamics probe releases to the sub-threshold pilot almost
+everywhere, so on the whole take those few seconds are diluted (LA-2A: whole-take RMSE 0.512 against
+0.512 dB while the partial windows favoured feedback by 14-35 % in limit mode). The probe therefore
+carries the release ladder (below) and `closed_loop_validation` scores the partial windows apart:
+`partial_rms_db` / `partial_samples` over every `ladder_b` segment, the `step_b` of `step_down`
+and every random-sequence piece that is at least 3 dB below the previous one, each only when its
+measured GR at its end (median of the last 10 ms, gain-change units) is above 1 dB (the model-free
+library probe's hold can sit below the unit's threshold; such a window counts as full);
+`full_rms_db` / `full_samples` over the contrasting full releases (the `tail` after each
+`ladder_b`, and the candidate windows that end at or below 1 dB GR). Same units and the same mask (transitions and silence excluded) as
+`rms_db`. `topology_dynamic_rmse` pools them per topology (sample-weighted RMS over the takes that
+have them in both). Opto (T4) units absorb part of the signature in their release model; that is
+expected and shows as a smaller partial-window margin.
+
+`decide_topology`, auto: when both topologies have partial-release figures over at least
+`TOPO_PARTIAL_MIN_S` = 4 s of samples (1 ms grid), the partial-window margin decides with the same
+thresholds (15 % and 0.02 dB), provided the winner's whole-take closed-loop RMSE and, when both
+topologies have one, its held-out RMSE are not worse than the other's by more than
+`TOPO_WHOLE_TOL_DB` = 0.02 dB; the source is `detected`, `evidence` `partial_release` and the reason
+names the partial-release figures. When the partial margin clears the thresholds but that guard
+fails, the evidence conflicts: the result is `ambiguous` (feed-forward kept, `evidence` `None`) and
+the reason gives both the partial and the whole-take figures; the whole-take rule does not run. When
+the partial margin does not clear the thresholds (or there are too few seconds) the whole-take rule
+above applies unchanged (`evidence` `whole_take` when it detects, `None` when ambiguous). The block
+also carries `partial_rmse` {feedforward, feedback, seconds}; declared projects are untouched. A
+take recorded with a probe from before library version 5 has no ladder, only `step_down` (5 s in the
+reduced preset) and random drops, so it can still reach the 4 s threshold on those alone.
+
 Teacher-forcing bias and its refinement. A constant target per segment is not what the real loop
 sees: while the gain charges, the detector input falls and the target with it, so the loop
 settles with the rate `(1 + k) / tau` (`k` the local slope of the static GR curve). Fitting a
@@ -418,6 +452,18 @@ validation set the LALA captures select `single` after the release envelope is
 smoothed; the BUSTERse captures also select `single`, because their decay is
 close to one exponential once the capture host bug is removed. The auto mode
 remains available for units that show a clear burst-length dependence.
+
+### Release ladder (partial-release cells of the dynamics probe)
+
+`dynamics_probe.release_ladder`, after `steps()`: for each start depth in (deep, mid) and
+`ladder_repeats` (2) repeats, `rest` if needed, `ladder_a` (drive at the start depth's level,
+`ladder_drive_s` 3 s), `ladder_b` (hold at the `shallow_depth` 3 dB level, `ladder_hold_s` 6 s: the
+partial release) and a pilot `tail` (the full release from the shallow level). Group `ladder`, cell
+ids `ladder_d12_r0` ...; a start depth whose level equals the shallow level is skipped. Four cells
+of 3 + 6 + 15 s add 96 s to both presets (reduced 641 -> 737 s, full 1310 -> 1406 s at the default
+15 s tail). The group is a training group (only `random` is held out), `ladder_a` / `ladder_b`
+are driving segments of the closed-loop refinement snippets, and the rest-offset estimate ignores
+their tails (matrix and carrier tails only). Probe library version 5 (`dynamics_generic_v5`).
 
 ### Release shape: exponential, linear or mixed in dB
 

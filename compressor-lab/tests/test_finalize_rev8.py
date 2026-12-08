@@ -136,8 +136,8 @@ class PlanRev8Tests(unittest.TestCase):
                                     "--stereo-io", "1")
             self.assertIn("stereo", res["take_ids"])
 
-    def test_library_version_is_4(self):
-        self.assertEqual(we.LIBRARY_VERSION, 4)
+    def test_library_version_is_5(self):
+        self.assertEqual(we.LIBRARY_VERSION, 5)
 
 
 # ---------------------------------------------------------------------------

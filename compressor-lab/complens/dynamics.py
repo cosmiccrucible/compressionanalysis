@@ -60,7 +60,7 @@ VERSION = 1
 
 REF_KINDS = {"ref_burst"}
 BURST_KINDS = {"burst", "ref_burst", "hard_burst", "probe_burst", "train_burst",
-               "step_a", "step_b", "transient_bed", "random_seq"}
+               "step_a", "step_b", "ladder_a", "ladder_b", "transient_bed", "random_seq"}
 INCOMPLETE_DB = 0.2
 MIN_RESOLVABLE_DB = 0.02
 OVERSHOOT_DB = 0.2           # post-burst GR peak above the GR at burst end that is flagged
@@ -477,6 +477,9 @@ def _analyze_cell(ctx: _Ctx, cid: str, segs: list[dict[str, Any]], g0: float
     if group == "step":
         cell["step"] = {"a_end_gr_db": rows[0]["end_gr_db"], "b_end_gr_db": rows[-1]["end_gr_db"],
                         "b_min_gr_db": rows[-1]["min_gr_db"], "b_peak_gr_db": rows[-1]["peak_gr_db"]}
+    if group == "ladder":
+        cell["ladder"] = {"a_end_gr_db": rows[0]["end_gr_db"], "b_end_gr_db": rows[-1]["end_gr_db"],
+                          "b_min_gr_db": rows[-1]["min_gr_db"], "b_peak_gr_db": rows[-1]["peak_gr_db"]}
     if group == "transient":
         pk = []
         for p in pseg.get("peaks", []):
@@ -752,6 +755,9 @@ def fingerprints(cells: list[dict[str, Any]]) -> dict[str, Any]:
     fp["steps"] = [{"cell": c["cell"], **c["step"], "t50_ms": c["t50_ms"], "t90_ms": c["t90_ms"],
                     "tail_residual_db": c["residual_db"]}
                    for c in cells if c["group"] == "step" and "step" in c]
+    fp["ladder"] = [{"cell": c["cell"], **c["ladder"], "t50_ms": c["t50_ms"], "t90_ms": c["t90_ms"],
+                     "tail_residual_db": c["residual_db"]}
+                    for c in cells if c["group"] == "ladder" and "ladder" in c]
     fp["carrier"] = [{"cell": c["cell"], "carrier_hz": c["carrier_hz"], "peak_gr_db": c["peak_gr_db"],
                       "end_gr_db": c["end_gr_db"], "t50_ms": c["t50_ms"], "t90_ms": c["t90_ms"]}
                      for c in cells if c["group"] == "carrier" and "principal" in c]
@@ -846,6 +852,13 @@ def write_report(result: dict[str, Any]) -> str:
               "| cell | end GR of step A | end GR of step B | min GR in B | t50 ms | residual |",
               "|---|---|---|---|---|---|"]
         for s in fp["steps"]:
+            L.append(f"| {s['cell']} | {_f(s['a_end_gr_db'])} | {_f(s['b_end_gr_db'])} | "
+                     f"{_f(s['b_min_gr_db'])} | {_f(s['t50_ms'], 1)} | {_f(s['tail_residual_db'], 3)} |")
+    if fp.get("ladder"):
+        L += ["", "## Release ladder (partial release: hold at a shallow level, then full release)", "",
+              "| cell | end GR of drive | end GR of shallow hold | min GR in hold | t50 ms | residual |",
+              "|---|---|---|---|---|---|"]
+        for s in fp["ladder"]:
             L.append(f"| {s['cell']} | {_f(s['a_end_gr_db'])} | {_f(s['b_end_gr_db'])} | "
                      f"{_f(s['b_min_gr_db'])} | {_f(s['t50_ms'], 1)} | {_f(s['tail_residual_db'], 3)} |")
     if fp["carrier"]:

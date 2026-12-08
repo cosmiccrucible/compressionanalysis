@@ -11,6 +11,15 @@ Levels are chosen by target gain-reduction depth. With a fitted model the input
 level that produces the depth is solved against the model's own static curve
 and detector chain (see LevelPlanner). Without a model fixed input levels are
 used and the depth is unknown.
+
+Release ladder (``release_ladder``, added with library version 5): the partial-release cells. A
+burst at a start depth is followed by a hold at a shallow level that still compresses (the
+partial release) and then by the pilot (the full release). They tell a feed-forward from a
+feedback detector (a feedback loop approaches a still-compressing level faster, but releases
+from below threshold at its raw time constant). Two start depths (deep, mid) x ``ladder_repeats``
+cells of ``rest`` + ``ladder_drive_s`` + ``ladder_hold_s`` + ``tail_s``; with the default
+``tail_s`` of 15 s the ladder adds 4 x 24 s = 96 s to both the full and the reduced preset
+(rests only when the pilot run before it is shorter than ``rest_s``).
 """
 
 from __future__ import annotations
@@ -81,6 +90,10 @@ class DynamicsConfig:
     trains: tuple[tuple[int, float, float], ...] = ((8, 0.2, 0.3), (8, 0.05, 0.15))
     step_deep_s: float = 3.0
     step_mid_s: float = 5.0
+    shallow_depth: float = 3.0         # nominal GR depth of the ladder hold (still compressing)
+    ladder_drive_s: float = 3.0        # drive at the start depth
+    ladder_hold_s: float = 6.0         # hold at the shallow depth (the partial release)
+    ladder_repeats: int = 2
     bed_s: float = 10.0
     peak_ms: float = 5.0
     peak_boost_db: float = 12.0
@@ -463,6 +476,25 @@ class DynamicsProbeBuilder(ProbeBuilder):
             self._emit("step_b", [(b_s, b_l)], cell=cid, group="step", depth=b_d, nominal=b_n)
             self._pilot("tail", self.dc.tail_s, cell=cid, group="step")
 
+    def release_ladder(self) -> None:
+        """Partial-release cells: drive at a start depth, hold at the shallow depth (partial
+        release), then the pilot (full release from the shallow level). Start depths deep and mid
+        (a start whose level equals the shallow level is skipped), ``ladder_repeats`` each."""
+        sh_l, sh_d, sh_a = self._intended(self.dc.shallow_depth)
+        for start in (self.dc.deep_depth, self.dc.mid_depth):
+            st_l, st_d, st_a = self._intended(start)
+            if abs(st_l - sh_l) < 1e-9:
+                continue
+            for r in range(max(0, int(self.dc.ladder_repeats))):
+                cid = f"ladder_d{start:g}_r{r}"
+                self._rest_if_needed(self.dc.carrier_hz, cell=cid, group="ladder")
+                self._emit("ladder_a", [(self.dc.ladder_drive_s, st_l)], cell=cid, group="ladder",
+                           depth=st_d, nominal=start, achieved=st_a, extra={"repeat": r})
+                self._emit("ladder_b", [(self.dc.ladder_hold_s, sh_l)], cell=cid, group="ladder",
+                           depth=sh_d, nominal=self.dc.shallow_depth, achieved=sh_a,
+                           extra={"repeat": r, "start_depth_db": start})
+                self._pilot("tail", self.dc.tail_s, cell=cid, group="ladder")
+
     def transients(self) -> None:
         mid_l, mid_d, mid_a = self._intended(self.dc.mid_depth)
         peak_l = min(mid_l + self.dc.peak_boost_db, MAX_LEVEL_DB)
@@ -529,6 +561,7 @@ class DynamicsProbeBuilder(ProbeBuilder):
         self.gap_test()
         self.trains()
         self.steps()
+        self.release_ladder()
         self.transients()
         self.carrier_cells()
         self.random_sequence()
