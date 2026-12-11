@@ -24,21 +24,25 @@ MainComponent::MainComponent()
     pages[7] = &results;
     for (int i = 0; i < 8; ++i)
     {
-        stepLabels[i].setText (juce::String (i + 1) + ". " + pages[i]->title(), juce::dontSendNotification);
-        stepLabels[i].setJustificationType (juce::Justification::centred);
-        stepLabels[i].addMouseListener (this, false);
-        addAndMakeVisible (stepLabels[i]);
-        addChildComponent (pages[i]);
+        stepTabs[i].setText (pages[i]->title());
+        stepTabs[i].addMouseListener (this, false);
+        addAndMakeVisible (stepTabs[i]);
+        pageHolder.addChildComponent (pages[i]);
     }
+    pageView.setViewedComponent (&pageHolder, false);
+    pageView.setScrollBarsShown (true, false);   // vertical only, and only when needed
+    addAndMakeVisible (pageView);
     addAndMakeVisible (banner);
     banner.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (titleLabel);
-    titleLabel.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+    titleLabel.setFont (skin::display (22.0f));
+    titleLabel.setColour (juce::Label::textColourId, skin::accent);
     addAndMakeVisible (instruction);
     instruction.setJustificationType (juce::Justification::topLeft);
     addAndMakeVisible (bBack);
     addAndMakeVisible (bNext);
     addAndMakeVisible (bGear);
+    bGear.setColours (juce::Colour (0xffb0aaa4), juce::Colours::white, skin::accent);
     {
         juce::Path gear;
         gear.addStar ({ 0.0f, 0.0f }, 8, 7.0f, 10.0f);
@@ -91,7 +95,7 @@ MainComponent::MainComponent()
     bGear.onClick = [this] { openSettings(); };
 
     ctx.log ("CompLens Capture Wizard. Python: " + ctx.engine.config.python);
-    setSize (1040, 800);
+    setSize (1280, 960);
     showPage (0);
     ctx.syncSession (nullptr);
     ctx.runEngineCheck();                 // red banner only if it fails
@@ -119,7 +123,12 @@ MainComponent::~MainComponent()
 
 void MainComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff202225));
+    skin::drawBrushedMetal (g, getLocalBounds());
+}
+
+void MainComponent::paintOverChildren (juce::Graphics& g)
+{
+    skin::drawFrame (g, getLocalBounds());
 }
 
 int MainComponent::neighbour (int from, int dir) const
@@ -172,7 +181,7 @@ void MainComponent::goTo (int index)
 void MainComponent::mouseUp (const juce::MouseEvent& e)
 {
     for (int i = 0; i < 8; ++i)
-        if (e.eventComponent == &stepLabels[i] && stepLabels[i].getLocalBounds().contains (e.getPosition()))
+        if (e.eventComponent == &stepTabs[i] && stepTabs[i].getLocalBounds().contains (e.getPosition()))
             goTo (i);
 }
 
@@ -208,13 +217,10 @@ void MainComponent::refreshNav()
     {
         const bool skipped = pages[i]->isSkipped();
         const bool done = ! skipped && i != current && pages[i]->isDone();
-        stepLabels[i].setText (juce::String (i + 1) + ". " + pages[i]->title() + (skipped ? " (skipped)" : juce::String()),
-                               juce::dontSendNotification);
-        stepLabels[i].setColour (juce::Label::backgroundColourId,
-                                 i == current ? juce::Colours::steelblue : done ? juce::Colour (0xff2e6b3a) : juce::Colour (0xff3a3d42));
-        stepLabels[i].setColour (juce::Label::textColourId, skipped ? juce::Colours::grey : juce::Colours::white);
+        stepTabs[i].setText (pages[i]->title());
         const bool reachable = canGoTo (i);
-        stepLabels[i].setMouseCursor (reachable ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        stepTabs[i].setState (i == current, done, skipped, reachable);
+        stepTabs[i].setMouseCursor (reachable ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     }
     auto& p = *pages[current];
     titleLabel.setText (juce::String (current + 1) + ". " + p.title(), juce::dontSendNotification);
@@ -246,7 +252,7 @@ void MainComponent::openSettings()
     o.content.setOwned (new SettingsComponent (ctx));
     o.dialogTitle = "Settings";
     o.componentToCentreAround = this;
-    o.dialogBackgroundColour = juce::Colour (0xff2a2d31);
+    o.dialogBackgroundColour = juce::Colour (0xff1a1816);
     o.escapeKeyTriggersCloseButton = true;
     o.useNativeTitleBar = true;
     o.resizable = false;
@@ -255,8 +261,17 @@ void MainComponent::openSettings()
 
 void MainComponent::resized()
 {
-    auto r = getLocalBounds();
-    logView.setBounds (r.removeFromBottom (120).reduced (4));
+    const int fw = getWidth(), fh = getHeight();
+    auto well = juce::Rectangle<int> (40, 42, fw - 80, 54);
+    const int wellX = well.getX(), wellW = well.getWidth();
+    for (int i = 0; i < 8; ++i)   // spread the remainder so the tabs fill the well exactly
+    {
+        const int x0 = wellX + wellW * i / 8, x1 = wellX + wellW * (i + 1) / 8;
+        stepTabs[i].setBounds (juce::Rectangle<int> (x0, well.getY(), x1 - x0, well.getHeight()).reduced (1, 3));
+    }
+
+    auto r = juce::Rectangle<int> (40, 138, fw - 80, fh - 180).reduced (10);
+    logView.setBounds (r.removeFromBottom (fh >= 900 ? 120 : 76).reduced (4));
     auto bar = r.removeFromBottom (40).reduced (8, 5);
     bNext.setBounds (bar.removeFromRight (110));
     bar.removeFromRight (8);
@@ -264,12 +279,11 @@ void MainComponent::resized()
     bGear.setBounds (bar.removeFromLeft (30).reduced (2));
     if (banner.isVisible())
         banner.setBounds (r.removeFromTop (28).reduced (4, 2));
-    auto steps = r.removeFromTop (28).reduced (4, 2);
-    const int w = steps.getWidth() / 8;
-    for (int i = 0; i < 8; ++i)
-        stepLabels[i].setBounds (steps.removeFromLeft (w).reduced (1));
     titleLabel.setBounds (r.removeFromTop (30).reduced (10, 2));
     instruction.setBounds (r.removeFromTop (46).reduced (10, 0));
+    pageView.setBounds (r);
+    const bool scroll = r.getHeight() < kPageMinHeight;
+    pageHolder.setSize (r.getWidth() - (scroll ? pageView.getScrollBarThickness() : 0), juce::jmax (r.getHeight(), kPageMinHeight));
     for (auto* p : pages)
-        p->setBounds (r);
+        p->setBounds (pageHolder.getLocalBounds());
 }

@@ -1,4 +1,5 @@
 #include "Pages.h"
+#include "Skin.h"
 #include <cmath>
 
 namespace
@@ -287,7 +288,7 @@ const wizard::PlanTake* SessionPage::cardTake() const
 
 void SessionPage::paintRowBackground (juce::Graphics& g, int row, int, int, bool selected)
 {
-    g.fillAll (selected ? juce::Colours::steelblue : (row % 2 ? juce::Colour (0xff2a2d31) : juce::Colour (0xff25282c)));
+    g.fillAll (selected ? skin::selection : (row % 2 ? juce::Colour (0xff121212) : juce::Colour (0xff0e0e0e)));
 }
 
 void SessionPage::paintCell (juce::Graphics& g, int row, int col, int w, int h, bool)
@@ -737,7 +738,7 @@ void ResultsPage::Banner::paint (juce::Graphics& g)
     const auto fill = state == Complete ? juce::Colour (0xff1f7a3a)
                     : state == Warnings ? juce::Colour (0xff9a6a12)
                     : state == Failed   ? juce::Colour (0xff9a2525)
-                                        : juce::Colour (0xff34404c);
+                                        : juce::Colour (0xff3a342c);   // building: warm neutral (was slate blue)
     auto r = getLocalBounds().toFloat().reduced (1.0f);
     g.setColour (fill);
     g.fillRoundedRectangle (r, 8.0f);

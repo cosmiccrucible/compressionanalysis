@@ -5,7 +5,7 @@
 
 namespace wizard
 {
-    // --screenshot-pages: builds the main component offscreen (1280x800), walks the pages and writes
+    // --screenshot-pages: builds the main component offscreen (1280x960), walks the pages and writes
     // PNGs. Asynchronous (needs the message loop); 'finished' gets the exit code. Deletes itself.
     //   <outDir>\empty_*.png   an empty new project, every page
     //   <outDir>\demo_*.png    the given project (if any), every page

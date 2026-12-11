@@ -69,9 +69,16 @@ target_sources(CompLensWizard PRIVATE
     Source/SessionSelfTest.cpp
     Source/ScenarioSelfTest.cpp
     Source/Screenshots.cpp
+    Source/Skin.cpp
 )
 
 target_include_directories(CompLensWizard PRIVATE Source)
+
+# Shell skin: wood frame (colour jpg + alpha png) and the Crucible Display font (our own, tools/make_display_font.py), embedded as SkinData.
+juce_add_binary_data(CompLensWizardSkin NAMESPACE SkinData SOURCES
+    Resources/skin/frame_rgb.jpg
+    Resources/skin/frame_alpha.png
+    Resources/skin/CrucibleDisplay.ttf)
 
 target_compile_definitions(CompLensWizard PRIVATE
     JUCE_WEB_BROWSER=0
@@ -116,6 +123,7 @@ endif()
 
 target_link_libraries(CompLensWizard
     PRIVATE
+        CompLensWizardSkin
         juce::juce_audio_utils
         juce::juce_audio_devices
         juce::juce_audio_formats

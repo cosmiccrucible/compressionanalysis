@@ -3,6 +3,7 @@
 #include "SelfTest.h"
 #include "PluginHost.h"
 #include "Screenshots.h"
+#include "Skin.h"
 #include <cstdio>
 #include <iostream>
 
@@ -40,6 +41,8 @@ public:
 
     void initialise (const juce::String& commandLine) override
     {
+        juce::LookAndFeel::setDefaultLookAndFeel (&look);
+
         auto args = juce::StringArray::fromTokens (commandLine, true);
         args.removeEmptyStrings();
         for (auto& a : args)
@@ -81,7 +84,11 @@ public:
         window = std::make_unique<MainWindow> (getApplicationName());
     }
 
-    void shutdown() override { window = nullptr; }
+    void shutdown() override
+    {
+        window = nullptr;
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    }
     void systemRequestedQuit() override { quit(); }
 
 private:
@@ -220,12 +227,20 @@ private:
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);
             setResizable (true, true);
+            setResizeLimits (1000, 640, 8192, 8192);   // short windows scroll the page (MainComponent::pageView)
+            // first launch: the 1280x960 design size, shrunk to fit a small (laptop) screen
+            if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+            {
+                const auto area = d->userArea;
+                setSize (juce::jmin (getWidth(), area.getWidth() - 40), juce::jmin (getHeight(), area.getHeight() - 40));
+            }
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
         }
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
     };
 
+    skin::WizardLook look;
     std::unique_ptr<MainWindow> window;
     juce::File sessionLog;
 };

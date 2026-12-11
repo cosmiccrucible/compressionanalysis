@@ -16,7 +16,7 @@ public:
     {
         outDir.createDirectory();
         main = std::make_unique<MainComponent>();
-        main->setSize (1280, 800);
+        main->setSize (1280, 960);
         ctx().autoOpenReport = false;
         build();
         startTimer (200);
@@ -82,6 +82,17 @@ private:
              },
              [this] { return elapsed() > 500; });
         pages ("empty");
+
+        // A laptop-sized window: the Unit page scrolls inside the frame instead of being cut off.
+        add ("small window", [this] { main->setSize (1100, 700); main->showPage (3); },
+             [this]
+             {
+                 if (elapsed() < 1500 || ctx().fg.isBusy())
+                     return false;
+                 snap (*main, "small_04_unit");
+                 main->setSize (1280, 960);
+                 return true;
+             });
 
         if (demoDir != juce::File())
         {

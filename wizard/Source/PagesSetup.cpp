@@ -1,4 +1,5 @@
 #include "Pages.h"
+#include "Skin.h"
 #include <cmath>
 
 //==============================================================================
@@ -257,7 +258,7 @@ void SourcePage::rebuildList()
 
 void SourcePage::paintRowBackground (juce::Graphics& g, int, int, int, bool selected)
 {
-    g.fillAll (selected ? juce::Colours::steelblue : juce::Colour (0xff2a2d31));
+    g.fillAll (selected ? skin::selection : juce::Colour (0xff121212));
 }
 
 void SourcePage::paintCell (juce::Graphics& g, int row, int col, int w, int h, bool)

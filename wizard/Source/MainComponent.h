@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Pages.h"
+#include "Skin.h"
 
 namespace wizard { class ScreenshotRunner; }
 
@@ -11,6 +12,7 @@ public:
     ~MainComponent() override;
     void resized() override;
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void mouseUp (const juce::MouseEvent&) override;   // clicks on the step tabs
 
 private:
@@ -34,10 +36,14 @@ private:
     SessionPage session;
     ResultsPage results;
     WizardPage* pages[8] {};
-    juce::Label stepLabels[8];
+    skin::StepTab stepTabs[8];
     juce::Label banner, titleLabel, instruction;
     juce::TextButton bBack { "Back" }, bNext { "Next" };
     juce::ShapeButton bGear { "settings", juce::Colours::lightgrey, juce::Colours::white, juce::Colours::steelblue };
     juce::TextEditor logView;
+    // The pages sit in a scrolling view: a short window (a laptop) scrolls the page instead of cutting it off.
+    juce::Viewport pageView;
+    juce::Component pageHolder;
+    static constexpr int kPageMinHeight = 510;   // the tallest page (Unit) fits without scrolling
     int current = 0;
 };
