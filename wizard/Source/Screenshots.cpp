@@ -114,6 +114,17 @@ private:
              },
              [] { return true; });
 
+        // A question box, as the outdated-probe and plan-changed prompts show it (amber icon, skinned buttons).
+        add ("alert", [this]
+             {
+                 juce::AlertWindow aw ("The plan changed", "Recorded takes no longer match the plan. Retake them now?",
+                                       juce::MessageBoxIconType::QuestionIcon);
+                 aw.addButton ("Retake", 1);
+                 aw.addButton ("Keep recordings", 0);
+                 snap (aw, "alert_question");
+             },
+             [] { return true; });
+
         // Hardware project: the session card at its first stage.
         add ("hardware project", [this]
              {

@@ -808,7 +808,7 @@ void SettingsComponent::resized()
     };
     row (lPython, ePython, bPython);
     row (lLab, eLab, bLab);
-    bTest.setBounds (r.removeFromTop (28).removeFromLeft (180));
+    bTest.setBounds (r.removeFromTop (28).removeFromLeft (250));
     r.removeFromTop (6);
     status.setBounds (r.removeFromTop (24));
 }

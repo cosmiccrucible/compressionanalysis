@@ -119,6 +119,20 @@ namespace skin
         }
     }
 
+    juce::Font fitDisplay (const juce::String& text, float nominalHeight, float maxWidth)
+    {
+        auto f = display (nominalHeight);
+        const float need = juce::GlyphArrangement::getStringWidth (f, text);
+        if (need <= maxWidth || need <= 0.0f || maxWidth <= 0.0f)
+            return f;
+        const float ratio = maxWidth / need;
+        constexpr float minSqueeze = 0.78f, minShrink = 0.65f;
+        if (ratio >= minSqueeze)
+            return f.withHorizontalScale (ratio);
+        const float shrink = juce::jmax (minShrink, ratio / minSqueeze);
+        return display (nominalHeight * shrink).withHorizontalScale (minSqueeze);
+    }
+
     juce::Font display (float height)
     {
         return juce::Font (juce::FontOptions (displayTypeface()).withHeight (height));
@@ -228,11 +242,7 @@ namespace skin
 
         // shrink the lettering when a narrow window leaves less room than the longest title needs
         const auto area0 = getLocalBounds().reduced ((int) wall + 2, 0);
-        auto f = display (0.42f * h);
-        const float need = juce::GlyphArrangement::getStringWidth (f, text);
-        if (need > (float) area0.getWidth() && need > 0.0f)
-            f = display (0.42f * h * (float) area0.getWidth() / need);
-        g.setFont (f);
+        g.setFont (fitDisplay (text, 0.42f * h, (float) area0.getWidth()));
         // the face sits between the light lip and the dark band; pressed, the text drops by a pixel
         const auto area = getLocalBounds().reduced ((int) wall + 2, 0).translated (0, pressed ? 1 : -1);
         if (current)
@@ -333,13 +343,9 @@ namespace skin
         const float h = (float) b.getHeight();
         const auto area = b.getLocalBounds().reduced (6, 0).translated (0, pressed ? 1 : 0);
         const auto label = b.getButtonText().toUpperCase();
-        auto f = display (0.5f * h);
-        const float need = juce::GlyphArrangement::getStringWidth (f, label);
-        if (need > (float) area.getWidth() && need > 0.0f)
-            f = display (0.5f * h * (float) area.getWidth() / need);
-        g.setFont (f);
+        g.setFont (fitDisplay (label, 0.5f * h, (float) area.getWidth()));
         g.setColour (! b.isEnabled() ? disabledText : b.getToggleState() ? accent : bodyText);
-        g.drawText (label, area, juce::Justification::centred, true);
+        g.drawFittedText (label, area, juce::Justification::centred, 1, 1.0f);   // ellipsis only past the limits
     }
 
     void WizardLook::fillTextEditorBackground (juce::Graphics& g, int w, int h, juce::TextEditor&)
@@ -471,5 +477,61 @@ namespace skin
         g.fillRect (r.removeFromBottom (1));
         for (int i = header.getNumColumns (true); --i >= 0;)
             g.fillRect (header.getColumnPosition (i).getRight() - 1, 0, 1, r.getHeight());
+    }
+    // V4's alert box with the icon in the wizard's amber (V4 hard-codes teal) and a thin amber edge.
+    void WizardLook::drawAlertBox (juce::Graphics& g, juce::AlertWindow& alert, const juce::Rectangle<int>& textArea,
+                                   juce::TextLayout& textLayout)
+    {
+        const float cornerSize = 4.0f;
+        g.setColour (accent.withAlpha (0.35f));
+        g.drawRoundedRectangle (alert.getLocalBounds().toFloat(), cornerSize, 2.0f);
+        const auto bounds = alert.getLocalBounds().reduced (1);
+        g.reduceClipRegion (bounds);
+        g.setColour (alert.findColour (juce::AlertWindow::backgroundColourId));
+        g.fillRoundedRectangle (bounds.toFloat(), cornerSize);
+
+        int iconSpaceUsed = 0;
+        const int iconWidth = 80;
+        int iconSize = juce::jmin (iconWidth + 50, bounds.getHeight() + 20);
+        if (alert.containsAnyExtraComponents() || alert.getNumButtons() > 2)
+            iconSize = juce::jmin (iconSize, textArea.getHeight() + 50);
+        const juce::Rectangle<int> iconRect (iconSize / -10, iconSize / -10, iconSize, iconSize);
+
+        if (alert.getAlertType() != juce::MessageBoxIconType::NoIcon)
+        {
+            juce::Path icon;
+            juce::String character;
+            juce::Colour colour;
+            if (alert.getAlertType() == juce::MessageBoxIconType::WarningIcon)
+            {
+                character = "!";
+                icon.addTriangle ((float) iconRect.getCentreX(), (float) iconRect.getY(),
+                                  (float) iconRect.getRight(), (float) iconRect.getBottom(),
+                                  (float) iconRect.getX(), (float) iconRect.getBottom());
+                icon = icon.createPathWithRoundedCorners (5.0f);
+                colour = juce::Colour (0x66ff2a00);
+            }
+            else
+            {
+                character = alert.getAlertType() == juce::MessageBoxIconType::InfoIcon ? "i" : "?";
+                icon.addEllipse (iconRect.toFloat());
+                colour = accent.withAlpha (0.4f);
+            }
+            juce::GlyphArrangement ga;
+            ga.addFittedText (display ((float) iconRect.getHeight() * 0.9f), character,
+                              (float) iconRect.getX(), (float) iconRect.getY(),
+                              (float) iconRect.getWidth(), (float) iconRect.getHeight(),
+                              juce::Justification::centred, false);
+            ga.createPath (icon);
+            icon.setUsingNonZeroWinding (false);
+            g.setColour (colour);
+            g.fillPath (icon);
+            iconSpaceUsed = iconWidth;
+        }
+
+        g.setColour (alert.findColour (juce::AlertWindow::textColourId));
+        const juce::Rectangle<int> alertBounds (bounds.getX() + iconSpaceUsed, 30, bounds.getWidth(),
+                                                bounds.getHeight() - getAlertWindowButtonHeight() - 20);
+        textLayout.draw (g, alertBounds.toFloat());
     }
 }

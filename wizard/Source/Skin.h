@@ -14,6 +14,9 @@ namespace skin
     inline const juce::Colour dimText   { 0xff6a6a6a };   // dim / placeholder
     inline const juce::Colour disabledText { 0xff4a4a4a };
 
+    // The display font at nominalHeight, fitted to maxWidth: first squeezed sideways (to 78%), then made
+    // smaller (to 65%), so a long label stays readable instead of shrinking to a few pixels.
+    juce::Font fitDisplay (const juce::String& text, float nominalHeight, float maxWidth);
     juce::Font display (float height);                                  // Crucible Display (our own face) at that height
     void drawFrame (juce::Graphics&, juce::Rectangle<int> bounds);      // wood frame with the engraved texts
     void drawBrushedMetal (juce::Graphics&, juce::Rectangle<int> bounds);
@@ -48,5 +51,6 @@ namespace skin
         void drawScrollbar (juce::Graphics&, juce::ScrollBar&, int, int, int, int, bool, int, int, bool, bool) override;
         void drawPopupMenuBackground (juce::Graphics&, int, int) override;
         void drawTableHeaderBackground (juce::Graphics&, juce::TableHeaderComponent&) override;
+        void drawAlertBox (juce::Graphics&, juce::AlertWindow&, const juce::Rectangle<int>& textArea, juce::TextLayout&) override;
     };
 }
